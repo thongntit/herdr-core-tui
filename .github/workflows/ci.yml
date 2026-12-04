@@ -60,7 +60,8 @@ jobs:
           - os: macos-latest
             kind: unix
             nextest_filter: not binary(live_handoff)
-          - os: windows-latest
+          # Zig 0.16 ships an older Clang than the VS 2026 STL requires.
+          - os: windows-2022
             kind: windows
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
