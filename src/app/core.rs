@@ -20,11 +20,94 @@ use super::{App, Mode, ToastKind};
 
 type Pending<'a> = HashMap<&'a str, &'a CoreTerminal>;
 
+#[derive(Default)]
+pub(super) struct DesktopWorkspaceNames {
+    version: Option<u64>,
+    spaces: HashMap<String, Option<String>>,
+    terminal_spaces: HashMap<String, String>,
+    applied: HashMap<String, String>,
+}
+
+impl DesktopWorkspaceNames {
+    fn index(&mut self, document: Option<&desktop::DesktopDocument>, version: Option<u64>) {
+        self.version = version;
+        self.spaces.clear();
+        self.terminal_spaces.clear();
+        for space in document.into_iter().flat_map(|doc| &doc.spaces) {
+            if space.id.is_empty() {
+                continue;
+            }
+            self.spaces.insert(space.id.clone(), label(&space.name));
+            for tab in &space.tabs {
+                for address in tab.root.iter().flat_map(DesktopNode::terminal_ids) {
+                    self.terminal_spaces
+                        .entry(address.to_owned())
+                        .or_insert_with(|| space.id.clone());
+                }
+            }
+        }
+    }
+
+    fn reconcile(
+        &mut self,
+        workspaces: &mut [Workspace],
+        runtimes: &crate::terminal::TerminalRuntimeRegistry,
+        live: &HashMap<&crate::core::CoreTerminalRef, &CoreTerminal>,
+    ) -> bool {
+        if self.spaces.is_empty() {
+            return false;
+        }
+        if self.applied.len() > workspaces.len() {
+            let active_ids: HashSet<_> = workspaces.iter().map(|ws| ws.id.as_str()).collect();
+            self.applied
+                .retain(|id, _| active_ids.contains(id.as_str()));
+        }
+        let mut changed = false;
+        for workspace in workspaces {
+            let name = workspace.tabs.iter().find_map(|tab| {
+                tab.panes
+                    .get(&tab.root_pane)
+                    .into_iter()
+                    .chain(tab.panes.values())
+                    .find_map(|pane| {
+                        let reference =
+                            runtimes.get(&pane.attached_terminal_id)?.core_reference()?;
+                        let terminal = live.get(reference)?;
+                        self.terminal_spaces
+                            .get(&reference.address)
+                            .map(String::as_str)
+                            .or_else(|| desktop::space_id_from_labels(&terminal.labels))
+                            .and_then(|id| self.spaces.get(id))
+                    })
+            });
+            let Some(name) = name else {
+                continue;
+            };
+            // Keep a local rename when Desktop republishes an unchanged name.
+            if self.applied.get(&workspace.id) == name.as_ref() {
+                continue;
+            }
+            if let Some(name) = name {
+                self.applied.insert(workspace.id.clone(), name.clone());
+                if workspace.custom_name.as_ref() != Some(name) {
+                    workspace.set_custom_name(name.clone());
+                    changed = true;
+                }
+            } else if self.applied.remove(&workspace.id) == workspace.custom_name {
+                workspace.custom_name = None;
+                changed = true;
+            }
+        }
+        changed
+    }
+}
+
 impl App {
     pub(crate) fn apply_core_catalog(&mut self, update: Result<Catalog, String>) -> bool {
         let catalog = match update {
             Ok(catalog) => catalog,
             Err(err) => {
+                self.core_desktop_names.version = None;
                 let previous = self.state.toast.take();
                 self.state.toast = Some(super::state::ToastNotification {
                     kind: ToastKind::NeedsAttention,
@@ -95,7 +178,9 @@ impl App {
             .terminals
             .iter()
             .any(CoreTerminal::needs_desktop_placement);
-        let document = if !pending.is_empty() || needs_placement {
+        let refresh_names = catalog.desktop_version.is_none()
+            || catalog.desktop_version != self.core_desktop_names.version;
+        let document = if !pending.is_empty() || needs_placement || refresh_names {
             catalog.desktop.and_then(|layout| {
                 desktop::parse_document(layout)
                     .inspect_err(|err| tracing::warn!(%err, "could not read Herdr Desktop layout"))
@@ -104,6 +189,10 @@ impl App {
         } else {
             None
         };
+        if refresh_names {
+            self.core_desktop_names
+                .index(document.as_ref(), catalog.desktop_version);
+        }
         if !pending.is_empty() {
             if let Some(document) = document.as_ref() {
                 self.import_desktop_tabs(document, &catalog.terminals, &attached, &mut pending);
@@ -127,13 +216,22 @@ impl App {
                 }
             }
         }
-        if pending.len() != previous_count {
-            if self.state.active.is_none() && !self.state.workspaces.is_empty() {
-                self.state.switch_workspace(0);
-                if self.state.mode == Mode::Navigate {
-                    self.state.mode = Mode::Terminal;
-                }
+        let attached_new_terminals = pending.len() != previous_count;
+        if attached_new_terminals
+            && self.state.active.is_none()
+            && !self.state.workspaces.is_empty()
+        {
+            self.state.switch_workspace(0);
+            if self.state.mode == Mode::Navigate {
+                self.state.mode = Mode::Terminal;
             }
+        }
+        let names_changed = self.core_desktop_names.reconcile(
+            &mut self.state.workspaces,
+            &self.terminal_runtimes,
+            &live,
+        );
+        if attached_new_terminals || names_changed {
             self.schedule_session_save();
             changed = true;
         }

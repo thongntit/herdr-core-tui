@@ -173,9 +173,9 @@ def test(binary, hc, folder):
             ]},
         ]
         rpc(core_socket, "doc.set", name="herdr-app", version=0, value={"spaces": spaces})
-        original_addresses = set(terminals())
         client = Tui(command, env, folder)
         client.expect_text("ready-alpha")
+        client.expect_text("First space")
         assert [ws["label"] for ws in tui("workspace", "list")["workspaces"]] == ["First space", "Second space"]
         tabs = tui("tab", "list")["tabs"]
         assert [tab["label"] for tab in tabs] == ["First tab", "Second tab", "Other tab"]
@@ -186,6 +186,27 @@ def test(binary, hc, folder):
         assert all(abs(split["ratio"] - 2 / 3) < 0.02 for split in splits), splits
         client.send(b"core-tui-keyboard-check\r")
         client.expect_text("got-core-tui-keyboard-check")
+
+        late_root = make_pane("late", "space-late", "tab-late")
+
+        def workspace(label):
+            return next((ws for ws in tui("workspace", "list").get("workspaces", [])
+                         if ws["label"] == label), None)
+
+        late_ws = wait_for("terminal attached before Desktop publishes its space",
+                           lambda: workspace("late"), client.drain)
+        document = rpc(core_socket, "doc.get", name="herdr-app")
+        spaces = document["value"]["spaces"]
+        spaces[0]["name"] = "Renamed space"
+        spaces.append({"id": "space-late", "name": "Late Desktop space", "folder": str(folder),
+                       "tabs": [{"id": "tab-late", "root": late_root}]})
+        rpc(core_socket, "doc.set", name="herdr-app", version=document["version"], value=document["value"])
+        client.expect_text("Renamed space")
+        late_named = wait_for("Desktop name on the already attached workspace",
+                              lambda: workspace("Late Desktop space"), client.drain)
+        assert late_named["workspace_id"] == late_ws["workspace_id"], late_named
+        original_addresses = set(terminals())
+        tabs = tui("tab", "list")["tabs"]
 
         client.send(b"\x02c")
         new_tab = wait_for("Ctrl+B c to create a tab", lambda: next((
@@ -226,6 +247,7 @@ def test(binary, hc, folder):
 
         client = Tui(command, env, folder)
         wait_for("restored two-pane tab", lambda: len(new_panes()) == 2, client.drain)
+        client.expect_text("Renamed space")
         assert [split["direction"] for split in layout(new_panes()[0])] == ["right"]
         assert shared_placement() == shared, "Core terminals or their Desktop placement changed during restart"
         client.detach()

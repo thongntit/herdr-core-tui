@@ -83,6 +83,7 @@ struct Foreground {
 pub(crate) struct Catalog {
     pub(crate) terminals: Vec<CoreTerminal>,
     pub(crate) desktop: Option<Value>,
+    pub(crate) desktop_version: Option<u64>,
     pub(crate) observed_at: Instant,
 }
 
@@ -98,12 +99,17 @@ impl Catalog {
         if let Ok(caller) = std::env::var("HC_TERMINAL_ID") {
             terminals.retain(|terminal| terminal.reference.address != caller);
         }
-        let desktop = connection::call("doc.get", json!({"name": "herdr-app"}))
-            .ok()
-            .and_then(|doc| doc.get("value").filter(|value| !value.is_null()).cloned());
+        let mut doc = connection::call("doc.get", json!({"name": "herdr-app"})).ok();
+        let desktop_version = doc.as_ref().and_then(|doc| doc["version"].as_u64());
+        let desktop = doc
+            .as_mut()
+            .and_then(|doc| doc.get_mut("value"))
+            .filter(|value| !value.is_null())
+            .map(Value::take);
         Ok(Self {
             terminals,
             desktop,
+            desktop_version,
             observed_at,
         })
     }

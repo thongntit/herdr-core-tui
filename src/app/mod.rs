@@ -173,6 +173,8 @@ pub struct App {
     pub(crate) config_reloaded_from_disk: bool,
     #[cfg(unix)]
     pub(crate) core_placement_in_flight: bool,
+    #[cfg(unix)]
+    core_desktop_names: core::DesktopWorkspaceNames,
     client_shell_keybindings_profile: Option<String>,
     endpoint_commands: custom_commands::EndpointCommandRegistry,
     // Drop after terminal runtimes have shut down their processes. Command
@@ -689,6 +691,8 @@ impl App {
             config_reloaded_from_disk: false,
             #[cfg(unix)]
             core_placement_in_flight: false,
+            #[cfg(unix)]
+            core_desktop_names: core::DesktopWorkspaceNames::default(),
             client_shell_keybindings_profile,
             endpoint_commands,
         };

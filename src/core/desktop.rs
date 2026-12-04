@@ -259,9 +259,13 @@ pub struct DesktopMembership {
     pub tab_id: String,
 }
 
+pub(crate) fn space_id_from_labels(labels: &Map<String, Value>) -> Option<&str> {
+    labels.get("herdr.space")?.as_str()
+}
+
 /// Extract membership for a terminal from its core labels, if both labels exist.
 pub fn membership_from_labels(labels: &Map<String, Value>) -> Option<DesktopMembership> {
-    let space_id = labels.get("herdr.space")?.as_str()?.to_owned();
+    let space_id = space_id_from_labels(labels)?.to_owned();
     let tab_id = labels.get("herdr.tab")?.as_str()?.to_owned();
     Some(DesktopMembership { space_id, tab_id })
 }
