@@ -514,6 +514,19 @@ fn restore_tab(
     for id in &pane_ids {
         let old_id = reverse_id_map.get(id);
         let saved_pane = old_id.and_then(|old_id| snap.panes.get(old_id));
+        #[cfg(unix)]
+        if crate::core::enabled() {
+            // The Core owns this program. Never recreate it by running its
+            // previous command, even if the Core no longer lists it.
+            if let Some((terminal, runtime)) =
+                saved_pane.and_then(|saved| restore_core_pane(*id, saved, runtime_context))
+            {
+                panes.insert(*id, PaneState::new(terminal.id.clone()));
+                terminal_runtimes.insert(terminal.id.clone(), runtime);
+                terminals.push(terminal);
+            }
+            continue;
+        }
         let saved_cwd = saved_pane
             .map(|p| p.cwd.clone())
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| "/".into()));
@@ -808,6 +821,34 @@ fn restore_tab(
         )),
         failed_imports,
     )
+}
+
+#[cfg(unix)]
+fn restore_core_pane(
+    pane_id: PaneId,
+    saved: &super::snapshot::PaneSnapshot,
+    context: &RestoreRuntimeContext<'_>,
+) -> Option<(TerminalState, TerminalRuntime)> {
+    let core = crate::core::catalog::startup_terminal(saved.core_terminal.as_ref()?)?;
+    let runtime = TerminalRuntime::attach_core(
+        pane_id,
+        core,
+        context.scrollback_limit_bytes,
+        crate::terminal_theme::TerminalTheme::default(),
+        None,
+        context.events.clone(),
+        context.render_notify.clone(),
+        context.render_dirty.clone(),
+    )
+    .inspect_err(
+        |err| warn!(terminal = %core.reference.address, %err, "could not restore Core attachment"),
+    )
+    .ok()?;
+    let mut state = TerminalState::new(TerminalId::alloc(), core.current_cwd().to_owned());
+    if let Some(label) = saved.label.clone() {
+        state.set_manual_label(label);
+    }
+    Some((state, runtime))
 }
 
 fn pane_restore_startup<'a>(
@@ -1542,6 +1583,7 @@ mod tests {
                     panes: HashMap::from([(
                         0,
                         super::super::snapshot::PaneSnapshot {
+                            core_terminal: None,
                             cwd,
                             label: Some("reviewer".into()),
                             agent_name: Some("reviewer".into()),
@@ -1629,6 +1671,7 @@ mod tests {
                         (
                             10,
                             super::super::snapshot::PaneSnapshot {
+                                core_terminal: None,
                                 cwd: cwd.clone(),
                                 label: None,
                                 agent_name: None,
@@ -1641,6 +1684,7 @@ mod tests {
                         (
                             20,
                             super::super::snapshot::PaneSnapshot {
+                                core_terminal: None,
                                 cwd: cwd.clone(),
                                 label: None,
                                 agent_name: None,
@@ -1695,6 +1739,7 @@ mod tests {
             (
                 id.parse::<u32>().unwrap(),
                 super::super::snapshot::PaneSnapshot {
+                    core_terminal: None,
                     cwd: cwd.clone(),
                     label: None,
                     agent_name: None,
@@ -1706,6 +1751,7 @@ mod tests {
             )
         };
         let final_pane = super::super::snapshot::PaneSnapshot {
+            core_terminal: None,
             cwd: cwd.clone(),
             label: Some("planner".into()),
             agent_name: Some("planner".into()),
@@ -1858,6 +1904,7 @@ mod tests {
                     panes: HashMap::from([(
                         0,
                         super::super::snapshot::PaneSnapshot {
+                            core_terminal: None,
                             cwd,
                             label: None,
                             agent_name: None,
@@ -2169,6 +2216,7 @@ mod tests {
         panes.insert(
             0,
             super::super::snapshot::PaneSnapshot {
+                core_terminal: None,
                 cwd: cwd.clone(),
                 label: None,
                 agent_name: None,

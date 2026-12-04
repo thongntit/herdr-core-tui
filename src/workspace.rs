@@ -242,11 +242,20 @@ impl Workspace {
         render_notify: Arc<Notify>,
         render_dirty: Arc<RenderSignal>,
     ) -> Self {
-        let id = generate_workspace_id();
-        let root_pane = moved.pane_id;
         let tab = Tab::from_existing_pane(1, tab_label, moved, events, render_notify, render_dirty);
-        let mut public_pane_numbers = HashMap::new();
-        public_pane_numbers.insert(root_pane, 1);
+        Self::from_tab(label, identity_cwd, tab)
+    }
+
+    pub(crate) fn from_tab(label: Option<String>, identity_cwd: PathBuf, tab: Tab) -> Self {
+        let id = generate_workspace_id();
+        let public_pane_numbers: HashMap<_, _> = tab
+            .layout
+            .pane_ids()
+            .into_iter()
+            .enumerate()
+            .map(|(idx, id)| (id, idx + 1))
+            .collect();
+        let next_public_pane_number = public_pane_numbers.len() + 1;
         let (cached_git_space, cached_auto_label, cached_git_status_key) =
             discover_workspace_git_identity(&identity_cwd);
         Self {
@@ -263,13 +272,38 @@ impl Workspace {
             metadata_tokens: crate::metadata_tokens::MetadataTokens::default(),
             metadata_token_sequences: HashMap::new(),
             public_pane_numbers,
-            next_public_pane_number: 2,
+            next_public_pane_number,
             next_public_tab_number: 2,
             tabs: vec![tab],
             active_tab: 0,
             #[cfg(test)]
             test_runtimes: HashMap::new(),
         }
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn append_core_tab(&mut self, mut tab: Tab) {
+        tab.number = self.next_public_tab_number;
+        self.next_public_tab_number += 1;
+        for pane in tab.layout.pane_ids() {
+            self.register_new_pane_with_number(pane, self.next_public_pane_number);
+        }
+        self.tabs.push(tab);
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn extend_core_tab(
+        &mut self,
+        tab_idx: usize,
+        layout: crate::layout::Node,
+        panes: Vec<(PaneId, PaneState)>,
+    ) {
+        for (id, _) in &panes {
+            self.register_new_pane_with_number(*id, self.next_public_pane_number);
+        }
+        let tab = &mut self.tabs[tab_idx];
+        tab.layout = crate::layout::TileLayout::from_saved(layout, tab.layout.focused());
+        tab.panes.extend(panes);
     }
 
     pub fn new(

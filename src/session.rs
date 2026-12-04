@@ -162,6 +162,9 @@ pub fn data_dir() -> PathBuf {
 
 pub fn data_dir_for(name: Option<&str>) -> PathBuf {
     let config_dir = crate::config::config_dir();
+    if crate::core::enabled() {
+        return crate::core::state_dir(&config_dir, name);
+    }
     match name {
         Some(name) => config_dir.join("sessions").join(name),
         None => config_dir,
@@ -173,7 +176,7 @@ pub fn api_socket_path_for(name: Option<&str>) -> PathBuf {
 }
 
 pub fn active_api_socket_path() -> PathBuf {
-    if explicit_session_requested() {
+    if explicit_session_requested() || crate::core::enabled() {
         return api_socket_path_for(active_name().as_deref());
     }
     if let Ok(path) = std::env::var(crate::api::SOCKET_PATH_ENV_VAR) {

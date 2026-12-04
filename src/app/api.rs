@@ -29,6 +29,16 @@ enum RuntimeExitAction {
 impl App {
     pub(crate) fn handle_internal_event_with_render_impact(&mut self, ev: AppEvent) -> bool {
         match ev {
+            #[cfg(unix)]
+            AppEvent::CoreCatalogUpdated(update) => self.apply_core_catalog(update),
+            #[cfg(unix)]
+            AppEvent::CorePlacementFinished(result) => {
+                self.core_placement_in_flight = false;
+                if let Err(err) = result {
+                    tracing::warn!(%err, "could not share Core terminal placement with Desktop");
+                }
+                false
+            }
             AppEvent::GitStatusRefreshed {
                 results,
                 cache_updates,

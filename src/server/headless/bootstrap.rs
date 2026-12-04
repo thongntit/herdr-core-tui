@@ -57,14 +57,30 @@ pub fn run_server() -> io::Result<()> {
         .map_err(io::Error::other)?;
 
     let result = rt.block_on(async {
+        let policy = app::AppPolicy::PRODUCTION;
+        #[cfg(unix)]
+        let core_catalog = crate::core::enabled()
+            .then(crate::core::catalog::prepare)
+            .transpose()?;
+        #[cfg(unix)]
+        let policy = if core_catalog.is_some() {
+            app::AppPolicy::CORE
+        } else {
+            policy
+        };
         // Create the App (with AppState, event channels, etc.).
         let mut app = app::App::try_new(
             &loaded_config.config,
-            app::AppPolicy::PRODUCTION,
+            policy,
             config::config_diagnostic_summary(&loaded_config.diagnostics),
             api_rx,
             event_hub,
         )?;
+        #[cfg(unix)]
+        if let Some(core_catalog) = core_catalog {
+            app.apply_core_catalog(Ok(core_catalog.clone()));
+            crate::core::catalog::watch(app.event_tx.clone());
+        }
         seed_startup_workspace_if_empty(&mut app);
 
         // Create the headless server.

@@ -13,6 +13,7 @@ const SOCKET_PERMISSION_MODE: u32 = 0o600;
 
 /// Returns the path for the client protocol socket.
 ///
+/// A Core-mode binary started by `--remote` uses that launch's SSH bridge.
 /// Contract-aligned override behavior:
 /// 1. If CLI `--session <name>` is active, use that session's client socket.
 /// 2. If `HERDR_SOCKET_PATH` is set, derive the client socket path from it by
@@ -21,7 +22,14 @@ const SOCKET_PERMISSION_MODE: u32 = 0o600;
 /// 3. Otherwise, honor `HERDR_CLIENT_SOCKET_PATH` (legacy/testing fallback).
 /// 4. Otherwise, use the active session data directory.
 pub fn client_socket_path() -> PathBuf {
-    if crate::session::explicit_session_requested() {
+    if crate::core::enabled()
+        && std::env::var_os(crate::remote::REMOTE_KEYBINDINGS_ENV_VAR).is_some()
+    {
+        if let Some(socket) = std::env::var_os(CLIENT_SOCKET_PATH_ENV_VAR) {
+            return PathBuf::from(socket);
+        }
+    }
+    if crate::session::explicit_session_requested() || crate::core::enabled() {
         return crate::session::client_socket_path_for(crate::session::active_name().as_deref());
     }
     client_socket_path_from_overrides(

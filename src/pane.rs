@@ -26,6 +26,8 @@ use crate::render_signal::RenderSignal;
 
 mod agent_detection;
 mod background_agent;
+#[cfg(unix)]
+mod core;
 mod cursor;
 mod input;
 mod kitty_keyboard;
@@ -1523,6 +1525,8 @@ pub struct PaneRuntime {
 
 enum PaneRuntimeIo {
     Actor(PtyIoActorHandle),
+    #[cfg(unix)]
+    Core(core::CorePaneIo),
     #[cfg(test)]
     TestChannel {
         sender: mpsc::Sender<Bytes>,
@@ -1534,6 +1538,8 @@ impl PaneRuntimeIo {
     fn shutdown(&self) {
         match self {
             PaneRuntimeIo::Actor(actor) => actor.shutdown(),
+            #[cfg(unix)]
+            PaneRuntimeIo::Core(io) => io.shutdown(),
             #[cfg(test)]
             PaneRuntimeIo::TestChannel { .. } => {}
         }
@@ -1543,6 +1549,7 @@ impl PaneRuntimeIo {
     fn duplicate_handoff_fd(&self) -> std::io::Result<std::os::fd::RawFd> {
         match self {
             PaneRuntimeIo::Actor(actor) => actor.duplicate_for_handoff(),
+            PaneRuntimeIo::Core(_) => Err(core_handoff_unsupported()),
             #[cfg(test)]
             PaneRuntimeIo::TestChannel { .. } => {
                 Err(std::io::Error::other("test runtime has no PTY master fd"))
@@ -1554,6 +1561,7 @@ impl PaneRuntimeIo {
     fn foreground_process_group_id(&self) -> Option<u32> {
         match self {
             PaneRuntimeIo::Actor(actor) => actor.foreground_process_group_id(),
+            PaneRuntimeIo::Core(_) => None,
             #[cfg(test)]
             PaneRuntimeIo::TestChannel { .. } => None,
         }
@@ -1563,6 +1571,7 @@ impl PaneRuntimeIo {
     fn begin_handoff(&self, timeout: std::time::Duration) -> std::io::Result<()> {
         match self {
             PaneRuntimeIo::Actor(actor) => actor.begin_handoff(timeout),
+            PaneRuntimeIo::Core(_) => Err(core_handoff_unsupported()),
             #[cfg(test)]
             PaneRuntimeIo::TestChannel { .. } => Ok(()),
         }
@@ -1578,6 +1587,7 @@ impl PaneRuntimeIo {
                     actor.rollback_handoff()
                 }
             }
+            PaneRuntimeIo::Core(_) => Err(core_handoff_unsupported()),
             #[cfg(test)]
             PaneRuntimeIo::TestChannel { .. } => Ok(()),
         }
@@ -1587,6 +1597,7 @@ impl PaneRuntimeIo {
     fn release_after_commit(&self) -> std::io::Result<()> {
         match self {
             PaneRuntimeIo::Actor(actor) => actor.release_after_commit(),
+            PaneRuntimeIo::Core(_) => Err(core_handoff_unsupported()),
             #[cfg(test)]
             PaneRuntimeIo::TestChannel { .. } => Ok(()),
         }
@@ -1610,6 +1621,8 @@ impl PaneRuntimeIo {
                     terminal_responses,
                 );
             }
+            #[cfg(unix)]
+            PaneRuntimeIo::Core(io) => io.resize(rows, cols, terminal_responses),
             #[cfg(test)]
             PaneRuntimeIo::TestChannel { resize_tx, .. } => {
                 let _ = resize_tx.send((rows, cols, cell_width_px, cell_height_px));
@@ -1629,6 +1642,7 @@ impl PaneRuntimeIo {
             PaneRuntimeIo::Actor(actor) => {
                 actor.nudge_child_redraw_after_handoff(rows, cols, cell_width_px, cell_height_px);
             }
+            PaneRuntimeIo::Core(_) => {}
             #[cfg(test)]
             PaneRuntimeIo::TestChannel { .. } => {}
         }
@@ -1637,6 +1651,8 @@ impl PaneRuntimeIo {
     fn try_send_bytes(&self, bytes: Bytes) -> Result<(), mpsc::error::TrySendError<Bytes>> {
         match self {
             PaneRuntimeIo::Actor(actor) => actor.try_write_user_input(bytes),
+            #[cfg(unix)]
+            PaneRuntimeIo::Core(io) => io.try_send_bytes(bytes),
             #[cfg(test)]
             PaneRuntimeIo::TestChannel { sender, .. } => sender.try_send(bytes),
         }
@@ -1645,6 +1661,8 @@ impl PaneRuntimeIo {
     fn write_terminal_response(&self, response: impl FnOnce() -> Option<Bytes>) {
         match self {
             PaneRuntimeIo::Actor(actor) => actor.write_terminal_response(response),
+            #[cfg(unix)]
+            PaneRuntimeIo::Core(io) => io.automatic_response(response),
             #[cfg(test)]
             PaneRuntimeIo::TestChannel { sender, .. } => {
                 if let Some(bytes) = response() {
@@ -1671,6 +1689,8 @@ impl PaneRuntimeIo {
                     actor.queue_user_input_submission(text, enter, delay)
                 }
             }
+            #[cfg(unix)]
+            PaneRuntimeIo::Core(io) => io.queue_submission(text, enter, delay, deadline),
             #[cfg(test)]
             PaneRuntimeIo::TestChannel { sender, .. } => {
                 let _ = deadline;
@@ -1690,6 +1710,14 @@ impl PaneRuntimeIo {
             }
         }
     }
+}
+
+#[cfg(unix)]
+fn core_handoff_unsupported() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Unsupported,
+        "Core terminals reconnect without TUI handoff",
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2237,6 +2265,12 @@ impl PaneRuntime {
         }
         self.compression.abort();
         self.io.shutdown();
+        #[cfg(unix)]
+        if let PaneRuntimeIo::Core(io) = &self.io {
+            if let Err(err) = crate::core::catalog::kill(&io.reference) {
+                warn!(terminal = %io.reference.address, %err, "could not close Core terminal");
+            }
+        }
         shutdown_pane_processes(
             self.pane_id,
             self.child_pid.load(Ordering::Acquire),
@@ -2326,6 +2360,10 @@ impl PaneRuntime {
 
     pub fn apply_host_terminal_theme(&self, theme: crate::terminal_theme::TerminalTheme) {
         self.terminal.apply_host_terminal_theme(theme);
+        #[cfg(unix)]
+        if let PaneRuntimeIo::Core(io) = &self.io {
+            io.display(theme);
+        }
     }
 
     pub fn apply_host_terminal_appearance(
@@ -2388,7 +2426,14 @@ impl PaneRuntime {
     ) -> std::io::Result<Self> {
         let windows_powershell_prompt_cwd_reporting =
             uses_windows_powershell_pane_shell(shell_config);
-        let mut cmd = pane_shell_command_builder(shell_config)?;
+        let mut cmd = if crate::core::enabled()
+            && shell_config.default_shell.trim().is_empty()
+            && shell_config.mode == crate::config::ShellModeConfig::Auto
+        {
+            CommandBuilder::new_default_prog()
+        } else {
+            pane_shell_command_builder(shell_config)?
+        };
         cmd.cwd(crate::platform::normalize_cwd_for_launch(&cwd));
         apply_pane_terminal_env(&mut cmd);
         apply_pane_launch_env(&mut cmd, launch_env);
@@ -2699,6 +2744,20 @@ impl PaneRuntime {
         initial_state: SpawnInitialState<'_>,
         agent_detection: AgentDetection,
     ) -> std::io::Result<Self> {
+        #[cfg(unix)]
+        if crate::core::enabled() {
+            let core_terminal = crate::core::catalog::run(&cmd, rows, cols)?;
+            return Self::attach_core(
+                pane_id,
+                &core_terminal,
+                scrollback_limit_bytes,
+                host_terminal_theme,
+                host_terminal_appearance,
+                events,
+                render_notify,
+                render_dirty,
+            );
+        }
         crate::logging::pane_spawn_started(pane_id.raw(), rows, cols, scrollback_limit_bytes);
 
         let (response_tx, _response_rx) = mpsc::channel::<Bytes>(1);
@@ -3679,6 +3738,8 @@ impl PaneRuntime {
         match &self.io {
             #[cfg(unix)]
             PaneRuntimeIo::Actor(actor) => actor.validate_input_submission(bytes),
+            #[cfg(unix)]
+            PaneRuntimeIo::Core(_) => Ok(()),
             #[cfg(windows)]
             PaneRuntimeIo::Actor(_) => {
                 let _ = bytes;
@@ -3716,6 +3777,10 @@ impl PaneRuntime {
     }
 
     pub fn try_send_focus_event(&self, event: crate::ghostty::FocusEvent) -> bool {
+        #[cfg(unix)]
+        if let PaneRuntimeIo::Core(io) = &self.io {
+            return io.focus(event == crate::ghostty::FocusEvent::Gained);
+        }
         if !self.focus_reporting_enabled() {
             return false;
         }

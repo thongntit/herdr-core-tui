@@ -15,6 +15,8 @@ mod api;
 pub(crate) use api::test_support::exiting_test_command;
 mod api_helpers;
 pub(crate) use api_helpers::limit_snapshot_lines;
+#[cfg(unix)]
+mod core;
 mod creation;
 mod custom_commands;
 mod git_refresh;
@@ -83,6 +85,12 @@ impl AppPolicy {
         persist_session: true,
         persist_plugin_registry: true,
         background_updates: true,
+    };
+
+    #[cfg(unix)]
+    pub(crate) const CORE: Self = Self {
+        background_updates: false,
+        ..Self::PRODUCTION
     };
 
     #[cfg(test)]
@@ -163,6 +171,8 @@ pub struct App {
     pub(crate) full_redraw_pending: bool,
     pub(crate) overlay_panes: HashMap<crate::layout::PaneId, OverlayPaneState>,
     pub(crate) config_reloaded_from_disk: bool,
+    #[cfg(unix)]
+    pub(crate) core_placement_in_flight: bool,
     client_shell_keybindings_profile: Option<String>,
     endpoint_commands: custom_commands::EndpointCommandRegistry,
     // Drop after terminal runtimes have shut down their processes. Command
@@ -677,6 +687,8 @@ impl App {
             full_redraw_pending: false,
             overlay_panes: HashMap::new(),
             config_reloaded_from_disk: false,
+            #[cfg(unix)]
+            core_placement_in_flight: false,
             client_shell_keybindings_profile,
             endpoint_commands,
         };

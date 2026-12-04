@@ -175,6 +175,8 @@ fn remote_client_preferences_process_child() {
         .unwrap();
     }
     let socket = crate::server::socket_paths::client_socket_path();
+    let bridge = std::env::var_os(crate::server::socket_paths::CLIENT_SOCKET_PATH_ENV_VAR).unwrap();
+    assert_eq!(socket, std::path::PathBuf::from(bridge));
     let config = ClientShellConfig::from_config(&Config::default())
         .with_process_endpoint_preferences(&socket);
     assert_eq!(config.preferences_path, Some(expected_path));

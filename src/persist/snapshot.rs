@@ -100,6 +100,8 @@ pub struct TabSnapshot {
 pub struct PaneSnapshot {
     pub cwd: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) core_terminal: Option<crate::core::CoreTerminalRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_name: Option<String>,
@@ -382,6 +384,9 @@ fn capture_tab(
             id.raw(),
             PaneSnapshot {
                 cwd,
+                core_terminal: terminal_id
+                    .and_then(|id| terminal_runtimes.get(id))
+                    .and_then(|runtime| runtime.core_reference().cloned()),
                 label,
                 agent_name,
                 managed_agent_kind,
@@ -700,6 +705,7 @@ mod tests {
         panes.insert(
             0,
             PaneSnapshot {
+                core_terminal: None,
                 cwd: PathBuf::from("/home/can/Projects/herdr"),
                 label: None,
                 agent_name: None,
@@ -712,6 +718,7 @@ mod tests {
         panes.insert(
             1,
             PaneSnapshot {
+                core_terminal: None,
                 cwd: PathBuf::from("/home/can/Projects/website"),
                 label: Some("website".into()),
                 agent_name: None,
@@ -1398,6 +1405,7 @@ mod tests {
         panes.insert(
             0,
             PaneSnapshot {
+                core_terminal: None,
                 cwd: PathBuf::from("/tmp/this-directory-does-not-exist-for-herdr-test"),
                 label: None,
                 agent_name: None,
@@ -1410,6 +1418,7 @@ mod tests {
         panes.insert(
             1,
             PaneSnapshot {
+                core_terminal: None,
                 cwd: std::env::var("HOME")
                     .map(PathBuf::from)
                     .unwrap_or_else(|_| PathBuf::from("/tmp")),

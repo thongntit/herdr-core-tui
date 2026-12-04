@@ -17,6 +17,47 @@ use crate::layout::PaneId;
 pub struct TerminalRuntime(crate::pane::PaneRuntime);
 
 impl TerminalRuntime {
+    #[cfg(unix)]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn attach_core(
+        pane_id: PaneId,
+        terminal: &crate::core::catalog::CoreTerminal,
+        scrollback_limit_bytes: usize,
+        theme: crate::terminal_theme::TerminalTheme,
+        appearance: Option<crate::terminal_theme::HostAppearance>,
+        events: mpsc::Sender<AppEvent>,
+        render_notify: Arc<Notify>,
+        render_dirty: Arc<RenderSignal>,
+    ) -> std::io::Result<Self> {
+        crate::pane::PaneRuntime::attach_core(
+            pane_id,
+            terminal,
+            scrollback_limit_bytes,
+            theme,
+            appearance,
+            events,
+            render_notify,
+            render_dirty,
+        )
+        .map(Self)
+    }
+
+    pub(crate) fn core_reference(&self) -> Option<&crate::core::CoreTerminalRef> {
+        #[cfg(unix)]
+        return self.0.core_reference();
+        #[cfg(not(unix))]
+        None
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn core_attached_at(&self) -> Option<std::time::Instant> {
+        self.0.core_attached_at()
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn update_core_cwd(&self, cwd: &std::path::Path) {
+        self.0.update_core_cwd(cwd);
+    }
     pub fn shutdown(self) {
         self.0.shutdown();
     }

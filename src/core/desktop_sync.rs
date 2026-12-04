@@ -1,0 +1,566 @@
+//! Publish newly created Core terminals into the Desktop layout document.
+//!
+//! The document is a whole-value compare-and-swap. This module edits only the
+//! requested space/tab/root paths and keeps every other JSON field intact.
+
+use ratatui::layout::Direction;
+use serde_json::{json, Map, Value};
+use std::collections::HashSet;
+use std::io;
+
+use super::{connection, desktop, CoreTerminalRef};
+
+const DOCUMENT: &str = "herdr-app";
+const MAX_ATTEMPTS: usize = 3;
+
+pub(crate) struct Placement {
+    pub terminal: CoreTerminalRef,
+    pub space_id: String,
+    pub space_name: String,
+    pub folder: String,
+    pub tab_id: String,
+    pub tab_name: String,
+    pub anchor: Option<Anchor>,
+}
+
+pub(crate) struct Anchor {
+    pub terminal: String,
+    pub direction: Direction,
+    /// Fraction allocated to the newly published terminal.
+    pub ratio: f32,
+    pub before: bool,
+}
+
+pub(crate) fn publish(placements: Vec<Placement>) -> io::Result<()> {
+    if placements.is_empty() {
+        return Ok(());
+    }
+
+    let mut previous_doc: Option<Value> = None;
+    let mut removed_targets = HashSet::new();
+    for attempt in 0..MAX_ATTEMPTS {
+        let terminals = live_terminals()?;
+        let doc = connection::call("doc.get", json!({"name": DOCUMENT}))?;
+        let version = doc["version"]
+            .as_u64()
+            .ok_or_else(|| invalid("Desktop document has no version"))?;
+        let value = if doc.get("value").is_none_or(Value::is_null) {
+            json!({"spaces": []})
+        } else {
+            doc["value"].clone()
+        };
+        // Parsing validates known collection shapes before any write, while raw
+        // JSON patching below retains all fields this client does not know.
+        desktop::parse_document(value.clone())
+            .map_err(|e| invalid(format!("invalid Desktop document: {e}")))?;
+
+        if let Some(previous) = &previous_doc {
+            for placement in &placements {
+                let key = (placement.space_id.clone(), placement.tab_id.clone());
+                if has_target(previous, &key.0, &key.1) && !has_target(&value, &key.0, &key.1) {
+                    removed_targets.insert(key);
+                }
+            }
+        }
+        previous_doc = Some(value.clone());
+
+        let mut next = value.clone();
+        let mut changed = false;
+        for placement in &placements {
+            if !is_live(&terminals, &placement.terminal)
+                || contains_terminal(&next, &placement.terminal.address)
+            {
+                continue;
+            }
+            let anchor_location = placement
+                .anchor
+                .as_ref()
+                .and_then(|anchor| find_terminal_location(&next, &anchor.terminal));
+            let (space_id, tab_id) = anchor_location
+                .as_ref()
+                .map(|(space, tab)| (space.as_str(), tab.as_str()))
+                .unwrap_or((&placement.space_id, &placement.tab_id));
+            if removed_targets.contains(&(space_id.to_owned(), tab_id.to_owned())) {
+                continue;
+            }
+            if patch_placement(&mut next, placement, space_id, tab_id)? {
+                changed = true;
+            }
+        }
+
+        if changed {
+            match connection::call(
+                "doc.set",
+                json!({"name": DOCUMENT, "version": version, "value": next}),
+            ) {
+                Ok(_) => {}
+                Err(error) if is_conflict(&error) && attempt + 1 < MAX_ATTEMPTS => continue,
+                Err(error) => return Err(error),
+            }
+        }
+
+        // Reconcile labels from the document's actual final placement. This
+        // also repairs a prior successful document write whose label call failed.
+        for placement in &placements {
+            if !is_live(&terminals, &placement.terminal) {
+                continue;
+            }
+            let Some((space_id, tab_id)) =
+                find_terminal_location(&next, &placement.terminal.address)
+            else {
+                continue;
+            };
+            ensure_terminal_labels(&placement.terminal, &space_id, &tab_id)?;
+        }
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::WouldBlock,
+        "Desktop document kept changing during publish",
+    ))
+}
+
+fn live_terminals() -> io::Result<Vec<CoreTerminalRef>> {
+    let value = connection::call("terminal.list", json!({}))?;
+    let rows = value
+        .get("terminals")
+        .and_then(Value::as_array)
+        .ok_or_else(|| invalid("terminal.list returned no terminal array"))?;
+    rows.iter()
+        .map(|row| {
+            serde_json::from_value::<CoreTerminalRef>(row.clone())
+                .map_err(|e| invalid(format!("terminal.list returned a malformed reference: {e}")))
+        })
+        .collect()
+}
+
+fn is_live(terminals: &[CoreTerminalRef], reference: &CoreTerminalRef) -> bool {
+    terminals.iter().any(|terminal| terminal == reference)
+}
+
+fn ensure_terminal_labels(
+    reference: &CoreTerminalRef,
+    space_id: &str,
+    tab_id: &str,
+) -> io::Result<()> {
+    let value = connection::call("terminal.get", json!({"terminal": reference.address}))?;
+    let live: CoreTerminalRef = serde_json::from_value(value.clone())
+        .map_err(|e| invalid(format!("terminal.get returned a malformed reference: {e}")))?;
+    if live != *reference {
+        return Ok(());
+    }
+    let labels = value.get("labels").and_then(Value::as_object);
+    let space_label = labels.and_then(|labels| labels.get("herdr.space"));
+    let tab_label = labels.and_then(|labels| labels.get("herdr.tab"));
+    let existing_space = space_label.and_then(Value::as_str);
+    let existing_tab = tab_label.and_then(Value::as_str);
+    if (space_label.is_some() && existing_space.is_none())
+        || (tab_label.is_some() && existing_tab.is_none())
+    {
+        return Ok(());
+    }
+    if existing_space.is_some_and(|value| value != space_id)
+        || existing_tab.is_some_and(|value| value != tab_id)
+    {
+        return Ok(());
+    }
+    if existing_space == Some(space_id) && existing_tab == Some(tab_id) {
+        return Ok(());
+    }
+    connection::call(
+        "terminal.label",
+        json!({
+            "terminal": reference.address,
+            "labels": {"herdr.space": space_id, "herdr.tab": tab_id}
+        }),
+    )
+    .map(|_| ())
+}
+
+fn is_conflict(error: &io::Error) -> bool {
+    error.to_string().to_ascii_lowercase().contains("conflict")
+}
+
+fn patch_placement(
+    doc: &mut Value,
+    placement: &Placement,
+    space_id: &str,
+    tab_id: &str,
+) -> io::Result<bool> {
+    if contains_terminal(doc, &placement.terminal.address) {
+        return Ok(false);
+    }
+    if let Some(anchor) = &placement.anchor {
+        if !anchor.ratio.is_finite() || anchor.ratio <= 0.0 || anchor.ratio >= 1.0 {
+            return Err(invalid(
+                "anchor ratio must be a finite fraction between 0 and 1",
+            ));
+        }
+    }
+    let mut ids = Vec::new();
+    collect_ids(doc, &mut ids);
+    let object = doc
+        .as_object_mut()
+        .ok_or_else(|| invalid("Desktop document must be an object"))?;
+    let spaces = ensure_array(object, "spaces")?;
+    if spaces
+        .iter()
+        .any(|space| space.get("id").and_then(Value::as_str).is_none())
+    {
+        return Err(invalid("every Desktop space must have a string id"));
+    }
+    let space = match spaces
+        .iter_mut()
+        .find(|space| space.get("id").and_then(Value::as_str) == Some(space_id))
+    {
+        Some(space) => space,
+        None => {
+            spaces.push(json!({"id":space_id,"name":placement.space_name,"folder":placement.folder,"tabs":[]}));
+            spaces
+                .last_mut()
+                .ok_or_else(|| invalid("failed to add Desktop space"))?
+        }
+    };
+    let space_obj = space
+        .as_object_mut()
+        .ok_or_else(|| invalid("target Desktop space must be an object"))?;
+    let tabs = ensure_array(space_obj, "tabs")?;
+    if tabs
+        .iter()
+        .any(|tab| tab.get("id").and_then(Value::as_str).is_none())
+    {
+        return Err(invalid(
+            "every tab in the target Desktop space must have a string id",
+        ));
+    }
+    let tab = match tabs
+        .iter_mut()
+        .find(|tab| tab.get("id").and_then(Value::as_str) == Some(tab_id))
+    {
+        Some(tab) => tab,
+        None => {
+            tabs.push(json!({"id":tab_id,"name":placement.tab_name,"root":null}));
+            tabs.last_mut()
+                .ok_or_else(|| invalid("failed to add Desktop tab"))?
+        }
+    };
+    let tab_obj = tab
+        .as_object_mut()
+        .ok_or_else(|| invalid("target Desktop tab must be an object"))?;
+    let root = tab_obj.entry("root").or_insert(Value::Null);
+    if root.is_null() {
+        *root = terminal_leaf(&placement.terminal, &mut ids);
+        return Ok(true);
+    }
+    let Some(anchor) = &placement.anchor else {
+        return insert_beside_root(root, &placement.terminal, &mut ids);
+    };
+    if !insert_at_anchor(root, anchor, &placement.terminal, &mut ids)? {
+        return insert_beside_root(root, &placement.terminal, &mut ids);
+    }
+    Ok(true)
+}
+
+fn ensure_array<'a>(
+    object: &'a mut Map<String, Value>,
+    key: &str,
+) -> io::Result<&'a mut Vec<Value>> {
+    if !object.contains_key(key) || object[key].is_null() {
+        object.insert(key.to_owned(), Value::Array(Vec::new()));
+    }
+    object
+        .get_mut(key)
+        .and_then(Value::as_array_mut)
+        .ok_or_else(|| invalid(format!("{key} must be an array")))
+}
+
+fn insert_beside_root(
+    root: &mut Value,
+    terminal: &CoreTerminalRef,
+    ids: &mut Vec<String>,
+) -> io::Result<bool> {
+    let old = root.take();
+    let id = unique_id(terminal, "split", ids);
+    let leaf = terminal_leaf(terminal, ids);
+    *root = json!({"id":id,"type":"row","children":[
+        with_size(old, json!({"weight":1})), with_size(leaf, json!({"weight":1}))
+    ]});
+    Ok(true)
+}
+
+fn insert_at_anchor(
+    root: &mut Value,
+    anchor: &Anchor,
+    terminal: &CoreTerminalRef,
+    ids: &mut Vec<String>,
+) -> io::Result<bool> {
+    let Some(children) = root.get_mut("children").and_then(Value::as_array_mut) else {
+        if root.pointer("/content/terminal").and_then(Value::as_str) == Some(&anchor.terminal) {
+            wrap_node(root, anchor, terminal, ids);
+            return Ok(true);
+        }
+        return Ok(false);
+    };
+    for child in children {
+        if child.pointer("/content/terminal").and_then(Value::as_str) == Some(&anchor.terminal) {
+            wrap_node(child, anchor, terminal, ids);
+            return Ok(true);
+        }
+        if child.get("children").is_some() && insert_at_anchor(child, anchor, terminal, ids)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn wrap_node(node: &mut Value, anchor: &Anchor, terminal: &CoreTerminalRef, ids: &mut Vec<String>) {
+    let old = node.take();
+    let id = unique_id(terminal, "split", ids);
+    let ratio = anchor.ratio as f64;
+    let existing = with_size(old, json!({"weight":1.0 - ratio}));
+    let new = with_size(terminal_leaf(terminal, ids), json!({"weight":ratio}));
+    let direction = match anchor.direction {
+        Direction::Horizontal => "row",
+        Direction::Vertical => "column",
+    };
+    let children = if anchor.before {
+        vec![new, existing]
+    } else {
+        vec![existing, new]
+    };
+    *node = json!({"id":id,"type":direction,"children":children});
+}
+
+fn with_size(mut node: Value, size: Value) -> Value {
+    if let Some(object) = node.as_object_mut() {
+        object.insert("size".into(), size);
+    }
+    node
+}
+
+fn terminal_leaf(terminal: &CoreTerminalRef, ids: &mut Vec<String>) -> Value {
+    json!({"id":unique_id(terminal,"pane",ids),"type":"block","content":{"terminal":terminal.address}})
+}
+
+fn unique_id(terminal: &CoreTerminalRef, kind: &str, ids: &mut Vec<String>) -> String {
+    let base = format!(
+        "herdr-{kind}-{}-{}",
+        terminal.created_ms,
+        terminal
+            .address
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect::<String>()
+    );
+    if !ids.iter().any(|id| id == &base) {
+        ids.push(base.clone());
+        return base;
+    }
+    for suffix in 2.. {
+        let candidate = format!("{base}-{suffix}");
+        if !ids.iter().any(|id| id == &candidate) {
+            ids.push(candidate.clone());
+            return candidate;
+        }
+    }
+    unreachable!("unbounded ID suffix search")
+}
+
+fn collect_ids(value: &Value, ids: &mut Vec<String>) {
+    match value {
+        Value::Object(object) => {
+            if let Some(id) = object.get("id").and_then(Value::as_str) {
+                ids.push(id.to_owned());
+            }
+            for value in object.values() {
+                collect_ids(value, ids);
+            }
+        }
+        Value::Array(values) => {
+            for value in values {
+                collect_ids(value, ids);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn contains_terminal(value: &Value, terminal: &str) -> bool {
+    match value {
+        Value::Object(object) => {
+            object.get("terminal").and_then(Value::as_str) == Some(terminal)
+                || object
+                    .values()
+                    .any(|value| contains_terminal(value, terminal))
+        }
+        Value::Array(values) => values
+            .iter()
+            .any(|value| contains_terminal(value, terminal)),
+        _ => false,
+    }
+}
+
+fn has_target(doc: &Value, space_id: &str, tab_id: &str) -> bool {
+    doc.get("spaces")
+        .and_then(Value::as_array)
+        .is_some_and(|spaces| {
+            spaces.iter().any(|space| {
+                space.get("id").and_then(Value::as_str) == Some(space_id)
+                    && space
+                        .get("tabs")
+                        .and_then(Value::as_array)
+                        .is_some_and(|tabs| {
+                            tabs.iter()
+                                .any(|tab| tab.get("id").and_then(Value::as_str) == Some(tab_id))
+                        })
+            })
+        })
+}
+
+/// Resolve only recognized terminal blocks in a tab's root and floating panes.
+/// Opaque Desktop extensions are deliberately not interpreted as placements.
+fn find_terminal_location(doc: &Value, terminal: &str) -> Option<(String, String)> {
+    let spaces = doc.get("spaces")?.as_array()?;
+    for space in spaces {
+        let space_id = space.get("id")?.as_str()?;
+        let tabs = space.get("tabs")?.as_array()?;
+        for tab in tabs {
+            let tab_id = tab.get("id")?.as_str()?;
+            if recognized_node_contains(tab.get("root")?, terminal)
+                || tab
+                    .get("floating")
+                    .and_then(Value::as_array)
+                    .is_some_and(|floating| {
+                        floating.iter().any(|item| {
+                            item.get("pane")
+                                .is_some_and(|pane| recognized_node_contains(pane, terminal))
+                                || recognized_node_contains(item, terminal)
+                        })
+                    })
+            {
+                return Some((space_id.to_owned(), tab_id.to_owned()));
+            }
+        }
+    }
+    None
+}
+
+fn recognized_node_contains(node: &Value, terminal: &str) -> bool {
+    match node.get("type").and_then(Value::as_str) {
+        Some("block") => {
+            node.pointer("/content/terminal").and_then(Value::as_str) == Some(terminal)
+        }
+        Some("row") | Some("column") => {
+            node.get("children")
+                .and_then(Value::as_array)
+                .is_some_and(|children| {
+                    children
+                        .iter()
+                        .any(|child| recognized_node_contains(child, terminal))
+                })
+        }
+        _ => false,
+    }
+}
+
+fn invalid(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn placement(address: &str) -> Placement {
+        Placement {
+            terminal: CoreTerminalRef {
+                address: address.into(),
+                created_ms: 3,
+            },
+            space_id: "s".into(),
+            space_name: "Space".into(),
+            folder: "/work".into(),
+            tab_id: "t".into(),
+            tab_name: "Tab".into(),
+            anchor: None,
+        }
+    }
+
+    fn apply(doc: &mut Value, placement: &Placement) -> io::Result<bool> {
+        patch_placement(doc, placement, &placement.space_id, &placement.tab_id)
+    }
+
+    #[test]
+    fn patch_is_idempotent_and_preserves_unrelated_fields() {
+        let mut doc = json!({"future":{"keep":true},"spaces":[{"id":"s","name":"Space","folder":"/work","future_space":7,"tabs":[{"id":"t","name":"Tab","root":{"id":"old","type":"block","content":{"terminal":"old"}},"floating":[{"x":1}],"future_tab":9}]}]});
+        assert!(apply(&mut doc, &placement("new")).unwrap());
+        assert!(contains_terminal(&doc, "new"));
+        assert_eq!(doc["future"]["keep"], true);
+        assert_eq!(doc["spaces"][0]["future_space"], 7);
+        assert_eq!(doc["spaces"][0]["tabs"][0]["floating"][0]["x"], 1);
+        assert_eq!(doc["spaces"][0]["tabs"][0]["future_tab"], 9);
+        assert!(contains_terminal(&doc, "old"));
+        assert!(!apply(&mut doc, &placement("new")).unwrap());
+    }
+
+    #[test]
+    fn anchored_patch_wraps_only_target_and_keeps_sibling_raw_data() {
+        let mut p = placement("new");
+        p.anchor = Some(Anchor {
+            terminal: "anchor".into(),
+            direction: Direction::Horizontal,
+            ratio: 0.25,
+            before: true,
+        });
+        let mut doc = json!({"spaces":[{"id":"s","tabs":[{"id":"t","root":{"id":"root","type":"row","children":[{"id":"anchor-pane","type":"block","content":{"terminal":"anchor"},"size":{"px":420},"opaque":true},{"id":"sibling","type":"block","content":{"terminal":"other"},"size":{"weight":2}}]}}]}]});
+        apply(&mut doc, &p).unwrap();
+        let root = &doc["spaces"][0]["tabs"][0]["root"];
+        assert_eq!(root["children"][1]["id"], "sibling");
+        assert_eq!(root["children"][0]["children"][0]["id"], "herdr-pane-3-new");
+        assert_eq!(root["children"][0]["children"][1]["opaque"], true);
+        assert_eq!(root["children"][0]["children"][1]["size"]["weight"], 0.75);
+    }
+
+    #[test]
+    fn concurrent_unrelated_fields_survive_rebased_patch() {
+        let mut fresh = json!({"spaces":[],"concurrent":{"value":42}});
+        apply(&mut fresh, &placement("new")).unwrap();
+        assert_eq!(fresh["concurrent"]["value"], 42);
+        assert_eq!(
+            fresh["spaces"][0]["tabs"][0]["root"]["content"]["terminal"],
+            "new"
+        );
+    }
+
+    #[test]
+    fn resolves_floating_terminal_membership() {
+        let doc = json!({"spaces":[{"id":"space","tabs":[{"id":"tab","root":null,"floating":[
+            {"pane":{"id":"float","type":"block","content":{"terminal":"term"}},"rect":[0.1,0.1,0.5,0.5]}
+        ]}]}]});
+        assert_eq!(
+            find_terminal_location(&doc, "term"),
+            Some(("space".into(), "tab".into()))
+        );
+    }
+
+    #[test]
+    fn missing_anchor_falls_back_beside_tab_root() {
+        let mut p = placement("new");
+        p.anchor = Some(Anchor {
+            terminal: "moved-away".into(),
+            direction: Direction::Vertical,
+            ratio: 0.4,
+            before: false,
+        });
+        let mut doc = json!({"spaces":[{"id":"s","tabs":[{"id":"t","root":{"id":"old","type":"block","content":{"terminal":"root-terminal"}}}]}]});
+        apply(&mut doc, &p).unwrap();
+        assert_eq!(
+            doc["spaces"][0]["tabs"][0]["root"]["children"][0]["content"]["terminal"],
+            "root-terminal"
+        );
+        assert_eq!(
+            doc["spaces"][0]["tabs"][0]["root"]["children"][1]["content"]["terminal"],
+            "new"
+        );
+    }
+}

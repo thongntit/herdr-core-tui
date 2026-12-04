@@ -3465,11 +3465,12 @@ mod tests {
         let root =
             std::env::temp_dir().join(format!("herdr-preference-handoff-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        for bridge in ["bridge-100.sock", "bridge-200.sock"] {
+        for (bridge, core_mode) in [("bridge-100.sock", "0"), ("bridge-200.sock", "1")] {
             let mut command = Command::new(std::env::current_exe().unwrap());
             command.args(["--exact", "client::shell::tests::keybindings_settings::remote_client_preferences_process_child", "--nocapture"]);
             command
                 .env("HERDR_TEST_PREFERENCES_CHILD", "1")
+                .env("HERDR_CORE_TUI", core_mode)
                 .env("XDG_STATE_HOME", &root);
             // A stale inherited identity must be replaced by this launch's identity.
             command.env(REMOTE_PREFERENCES_ENV_VAR, r#"["wrong", "session"]"#);

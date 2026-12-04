@@ -76,6 +76,10 @@ pub(crate) struct WorktreeReadData {
 /// An event from a background task to the main loop.
 #[derive(Debug)]
 pub enum AppEvent {
+    #[cfg(unix)]
+    CoreCatalogUpdated(Result<crate::core::catalog::Catalog, String>),
+    #[cfg(unix)]
+    CorePlacementFinished(Result<(), String>),
     /// A pane's child process exited.
     PaneDied {
         pane_id: PaneId,

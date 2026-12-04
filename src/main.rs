@@ -21,6 +21,7 @@ mod cli;
 mod client;
 mod config;
 mod copy_mode;
+mod core;
 mod detect;
 mod events;
 use ghostty_vt as ghostty;
@@ -509,7 +510,7 @@ fn finish_cli(outcome: io::Result<cli::CommandOutcome>) -> io::Result<()> {
 }
 
 fn main() -> io::Result<()> {
-    let raw_args: Vec<String> = match args_as_utf8(std::env::args_os()) {
+    let mut raw_args: Vec<String> = match args_as_utf8(std::env::args_os()) {
         Ok(args) => args,
         Err(err) => {
             eprintln!("error: {err}");
@@ -517,6 +518,7 @@ fn main() -> io::Result<()> {
             std::process::exit(2);
         }
     };
+    core::configure(&mut raw_args)?;
     #[cfg(windows)]
     if let Some(result) = platform::maybe_activate_desktop_notification(&raw_args) {
         return result;
@@ -578,6 +580,12 @@ fn main() -> io::Result<()> {
     }
 
     if args.get(1).map(|s| s.as_str()) == Some("update") {
+        if core::enabled() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "rebuild the Herdr Core TUI port to update it",
+            ));
+        }
         let options = match update::parse_self_update_args(&args[2..]) {
             Ok(options) => options,
             Err(err) if err.starts_with("usage:") => {
@@ -608,6 +616,7 @@ fn main() -> io::Result<()> {
         println!("herdr — terminal workspace manager for AI coding agents");
         println!();
         println!("Usage: herdr [options]");
+        println!("       herdr --core [options]  Use Herdr Core's live terminals");
         println!("       herdr --session <name> [options]");
         println!("       herdr --machine <label-or-id> <command>");
         println!("       herdr --remote <ssh-target> [--session <name>]");
@@ -724,7 +733,12 @@ fn main() -> io::Result<()> {
 
     if args.iter().any(|a| a == "--version" || a == "-V") {
         platform::begin_cli_output();
-        println!("herdr {}", crate::build_info::version());
+        let name = if core::enabled() {
+            core::BINARY_NAME
+        } else {
+            "herdr"
+        };
+        println!("{name} {}", crate::build_info::version());
         return Ok(());
     }
 
