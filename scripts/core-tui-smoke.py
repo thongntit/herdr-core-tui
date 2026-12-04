@@ -125,7 +125,7 @@ def test(binary, hc, folder):
     env = configure(folder)
     core_socket = env["HC_SOCKET"]
     command = [str(binary)]
-    if binary.name != "herdr-core-tui":
+    if binary.name != "herdrc":
         command.append("--core")
 
     def run(argv, check=True):

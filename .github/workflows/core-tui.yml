@@ -113,16 +113,16 @@ jobs:
           ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
-          name="herdr-core-tui-${PLATFORM}-${ARCH}"
+          name="herdrc-${PLATFORM}-${ARCH}"
           archive="${name}.tar.gz"
           stage="$RUNNER_TEMP/core-tui-package"
           mkdir -p "$stage"
-          install -m 755 "target/${TARGET}/release/herdr" "$stage/herdr-core-tui"
+          install -m 755 "target/${TARGET}/release/herdr" "$stage/herdrc"
           install -m 644 LICENSE "$stage/LICENSE"
-          version_output=$("$stage/herdr-core-tui" --version 2>&1)
+          version_output=$("$stage/herdrc" --version 2>&1)
           printf '%s\n' "$version_output"
           case "$version_output" in
-            "herdr-core-tui "*) ;;
+            "herdrc "*) ;;
             *) echo "unexpected executable version output: $version_output" >&2; exit 1 ;;
           esac
           digest() {
@@ -132,16 +132,16 @@ jobs:
               shasum -a 256 "$1"
             fi
           }
-          (cd "$stage" && digest herdr-core-tui > SHA256SUMS && digest LICENSE >> SHA256SUMS)
-          tar -czf "$archive" -C "$stage" herdr-core-tui LICENSE SHA256SUMS
+          (cd "$stage" && digest herdrc > SHA256SUMS && digest LICENSE >> SHA256SUMS)
+          tar -czf "$archive" -C "$stage" herdrc LICENSE SHA256SUMS
           digest "$archive" > "${archive}.sha256"
 
       - name: Upload downloadable archive
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: herdr-core-tui-${{ matrix.platform }}-${{ matrix.arch }}
+          name: herdrc-${{ matrix.platform }}-${{ matrix.arch }}
           path: |
-            herdr-core-tui-${{ matrix.platform }}-${{ matrix.arch }}.tar.gz
-            herdr-core-tui-${{ matrix.platform }}-${{ matrix.arch }}.tar.gz.sha256
+            herdrc-${{ matrix.platform }}-${{ matrix.arch }}.tar.gz
+            herdrc-${{ matrix.platform }}-${{ matrix.arch }}.tar.gz.sha256
           if-no-files-found: error
           retention-days: 30

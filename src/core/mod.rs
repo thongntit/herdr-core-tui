@@ -12,7 +12,7 @@ pub(crate) mod desktop;
 pub(crate) mod desktop_sync;
 
 const MODE_ENV: &str = "HERDR_CORE_TUI";
-pub(crate) const BINARY_NAME: &str = "herdr-core-tui";
+pub(crate) const BINARY_NAME: &str = "herdrc";
 
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq, Eq, Hash)]
 pub(crate) struct CoreTerminalRef {
@@ -29,7 +29,7 @@ pub(crate) fn configure(args: &mut Vec<String>) -> io::Result<()> {
     let named_port = args
         .first()
         .and_then(|program| std::path::Path::new(program).file_name())
-        .is_some_and(|name| name == BINARY_NAME);
+        .is_some_and(|name| name == BINARY_NAME || name == "herdr-core-tui");
     let flag = args.get(1).is_some_and(|arg| arg == "--core");
     if !named_port && !flag && !enabled() {
         return Ok(());

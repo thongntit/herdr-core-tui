@@ -12,20 +12,20 @@ and download the artifact for your system.
 
 | System | Artifact |
 | --- | --- |
-| macOS, Apple Silicon | `herdr-core-tui-macos-arm64` |
-| macOS, Intel | `herdr-core-tui-macos-x64` |
-| Linux, ARM64 | `herdr-core-tui-linux-arm64` |
-| Linux, x86-64 | `herdr-core-tui-linux-x64` |
+| macOS, Apple Silicon | `herdrc-macos-arm64` |
+| macOS, Intel | `herdrc-macos-x64` |
+| Linux, ARM64 | `herdrc-linux-arm64` |
+| Linux, x86-64 | `herdrc-linux-x64` |
 
 Unzip the GitHub artifact and run these commands from the extracted directory.
 This example uses Apple Silicon. Substitute the archive name for your system.
 
 ```sh
-tar -xzf herdr-core-tui-macos-arm64.tar.gz
+tar -xzf herdrc-macos-arm64.tar.gz
 shasum -a 256 -c SHA256SUMS
 install -d ~/.local/bin
-install -m 755 herdr-core-tui ~/.local/bin/herdr-core-tui
-~/.local/bin/herdr-core-tui
+install -m 755 herdrc ~/.local/bin/herdrc
+~/.local/bin/herdrc
 ```
 
 On Linux, use `sha256sum -c SHA256SUMS` to verify the binary.
@@ -43,8 +43,8 @@ To launch it by name, install the same binary under a separate filename.
 
 ```sh
 install -d ~/.local/bin
-install -m 755 target/release/herdr ~/.local/bin/herdr-core-tui
-herdr-core-tui
+install -m 755 target/release/herdr ~/.local/bin/herdrc
+herdrc
 ```
 
 The port uses the normal Herdr TUI `config.toml`, including custom keys and
@@ -53,15 +53,15 @@ and `HC_SOCKET`. Run it on the Core host or in an SSH login to that host.
 
 ## Remote hosts
 
-`herdr-core-tui --remote workbox` uses the classic Herdr TUI SSH bridge and
+`herdrc --remote workbox` uses the classic Herdr TUI SSH bridge and
 opens the classic Herdr session on `workbox`. To open the sessions shared
 with Herdr Desktop on a remote Core, install the port on that Core host and
-run `ssh -t workbox herdr-core-tui`.
+run `ssh -t workbox herdrc`.
 
 ## Shared terminals
 
 - Core owns the programs. Detaching with the default `Ctrl+B` then `q`, or
-  running `herdr-core-tui server stop`, leaves the programs available in Core
+  running `herdrc server stop`, leaves the programs available in Core
   and Desktop. Closing a pane, tab or workspace ends the corresponding Core
   programs, just as closing them from Desktop does.
 - The TUI imports Desktop spaces, tabs and terminal splits. Terminals created
