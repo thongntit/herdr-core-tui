@@ -120,6 +120,38 @@ pub(crate) fn publish(placements: Vec<Placement>) -> io::Result<()> {
     ))
 }
 
+/// Rename an existing Desktop space without replacing any of its other fields.
+/// A space removed before the current document read is a safe no-op.
+pub(crate) fn rename_space(space_id: &str, name: &str) -> io::Result<()> {
+    for attempt in 0..MAX_ATTEMPTS {
+        let doc = connection::call("doc.get", json!({"name": DOCUMENT}))?;
+        let Some(value) = doc.get("value").filter(|value| !value.is_null()) else {
+            return Ok(());
+        };
+        let version = doc["version"]
+            .as_u64()
+            .ok_or_else(|| invalid("Desktop document has no version"))?;
+        let mut next = value.clone();
+        desktop::parse_document(next.clone())
+            .map_err(|e| invalid(format!("invalid Desktop document: {e}")))?;
+        if !patch_space_name(&mut next, space_id, name)? {
+            return Ok(());
+        }
+        match connection::call(
+            "doc.set",
+            json!({"name": DOCUMENT, "version": version, "value": next}),
+        ) {
+            Ok(_) => return Ok(()),
+            Err(error) if is_conflict(&error) && attempt + 1 < MAX_ATTEMPTS => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::WouldBlock,
+        "Desktop document kept changing during rename",
+    ))
+}
+
 fn live_terminals() -> io::Result<Vec<CoreTerminalRef>> {
     let value = connection::call("terminal.list", json!({}))?;
     let rows = value
@@ -258,6 +290,48 @@ fn patch_placement(
     if !insert_at_anchor(root, anchor, &placement.terminal, &mut ids)? {
         return insert_beside_root(root, &placement.terminal, &mut ids);
     }
+    Ok(true)
+}
+
+fn patch_space_name(doc: &mut Value, space_id: &str, name: &str) -> io::Result<bool> {
+    let object = doc
+        .as_object_mut()
+        .ok_or_else(|| invalid("Desktop document must be an object"))?;
+    let Some(spaces) = object.get_mut("spaces") else {
+        return Ok(false);
+    };
+    let Some(spaces) = spaces.as_array_mut() else {
+        if spaces.is_null() {
+            return Ok(false);
+        }
+        return Err(invalid("spaces must be an array"));
+    };
+    if spaces
+        .iter()
+        .any(|space| space.get("id").and_then(Value::as_str).is_none())
+    {
+        return Err(invalid("every Desktop space must have a string id"));
+    }
+    let mut matching = spaces
+        .iter()
+        .enumerate()
+        .filter(|(_, space)| space.get("id").and_then(Value::as_str) == Some(space_id));
+    let Some(index) = matching.next().map(|(index, _)| index) else {
+        return Ok(false);
+    };
+    if matching.next().is_some() {
+        return Err(invalid("Desktop document has duplicate space ids"));
+    }
+    let space = spaces
+        .get_mut(index)
+        .ok_or_else(|| invalid("target Desktop space disappeared"))?;
+    let space = space
+        .as_object_mut()
+        .ok_or_else(|| invalid("target Desktop space must be an object"))?;
+    if space.get("name").and_then(Value::as_str) == Some(name) {
+        return Ok(false);
+    }
+    space.insert("name".into(), Value::String(name.to_owned()));
     Ok(true)
 }
 
@@ -488,6 +562,36 @@ mod tests {
 
     fn apply(doc: &mut Value, placement: &Placement) -> io::Result<bool> {
         patch_placement(doc, placement, &placement.space_id, &placement.tab_id)
+    }
+
+    #[test]
+    fn rename_space_changes_only_the_matching_name_and_is_idempotent() {
+        let mut doc = json!({"future":{"keep":true},"spaces":[
+            {"id":"s","name":"Old","folder":"/work","future_space":7,"tabs":[{"id":"t","root":null,"future_tab":9}]},
+            {"id":"other","name":"Other","tabs":[]}
+        ]});
+        assert!(patch_space_name(&mut doc, "s", "New").unwrap());
+        assert_eq!(doc["spaces"][0]["name"], "New");
+        assert_eq!(doc["spaces"][0]["folder"], "/work");
+        assert_eq!(doc["spaces"][0]["future_space"], 7);
+        assert_eq!(doc["spaces"][0]["tabs"][0]["future_tab"], 9);
+        assert_eq!(doc["spaces"][1]["name"], "Other");
+        assert_eq!(doc["future"]["keep"], true);
+        assert!(!patch_space_name(&mut doc, "s", "New").unwrap());
+    }
+
+    #[test]
+    fn rename_space_does_not_recreate_a_removed_space() {
+        let mut doc = json!({"spaces":[]});
+        assert!(!patch_space_name(&mut doc, "removed", "Name").unwrap());
+        assert_eq!(doc, json!({"spaces":[]}));
+    }
+
+    #[test]
+    fn rename_space_rejects_malformed_space_ids() {
+        let mut doc = json!({"spaces":[{"name":"No id"}]});
+        let error = patch_space_name(&mut doc, "s", "Name").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     }
 
     #[test]

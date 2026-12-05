@@ -66,8 +66,8 @@ run `ssh -t workbox herdrc`.
   programs, just as closing them from Desktop does.
 - The TUI imports Desktop spaces, tabs and terminal splits. Terminals created
   with `hc` without a Desktop placement also appear in the TUI.
-- Desktop space names appear in the TUI sidebar and update when renamed in
-  Desktop.
+- Space names stay in sync when you rename a space in Desktop or its
+  corresponding workspace in the TUI.
 - New TUI workspaces, tabs and split panes are published to the Desktop layout
   for the same Core. The port keeps focus, zoom, and changes to existing pane
   arrangements in its own view. Desktop mods and floating panes have no

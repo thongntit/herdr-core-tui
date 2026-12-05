@@ -205,6 +205,18 @@ def test(binary, hc, folder):
         late_named = wait_for("Desktop name on the already attached workspace",
                               lambda: workspace("Late Desktop space"), client.drain)
         assert late_named["workspace_id"] == late_ws["workspace_id"], late_named
+
+        def desktop_name(space_id):
+            layout = rpc(core_socket, "doc.get", name="herdr-app")["value"]
+            return next(space["name"] for space in layout["spaces"] if space["id"] == space_id)
+
+        client.send(b"\x02W")
+        client.expect_text("rename workspace")
+        client.send(b"\x15Named in TUI\r")
+        wait_for("the local workspace rename", lambda: workspace("Named in TUI"), client.drain)
+        wait_for("the TUI rename in Desktop's document",
+                 lambda: desktop_name("space-a") == "Named in TUI", client.drain)
+        assert desktop_name("space-b") == "Second space"
         original_addresses = set(terminals())
         tabs = tui("tab", "list")["tabs"]
 
@@ -247,7 +259,7 @@ def test(binary, hc, folder):
 
         client = Tui(command, env, folder)
         wait_for("restored two-pane tab", lambda: len(new_panes()) == 2, client.drain)
-        client.expect_text("Renamed space")
+        client.expect_text("Named in TUI")
         assert [split["direction"] for split in layout(new_panes()[0])] == ["right"]
         assert shared_placement() == shared, "Core terminals or their Desktop placement changed during restart"
         client.detach()

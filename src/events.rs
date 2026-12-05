@@ -80,6 +80,8 @@ pub enum AppEvent {
     CoreCatalogUpdated(Result<crate::core::catalog::Catalog, String>),
     #[cfg(unix)]
     CorePlacementFinished(Result<(), String>),
+    #[cfg(unix)]
+    CoreSpaceRenameFinished(Result<(), String>),
     /// A pane's child process exited.
     PaneDied {
         pane_id: PaneId,

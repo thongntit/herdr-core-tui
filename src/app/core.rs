@@ -25,7 +25,16 @@ pub(super) struct DesktopWorkspaceNames {
     version: Option<u64>,
     spaces: HashMap<String, Option<String>>,
     terminal_spaces: HashMap<String, String>,
-    applied: HashMap<String, String>,
+    workspaces: HashMap<String, SharedWorkspaceName>,
+    rename_sequence: u64,
+    rename_in_flight: Option<(String, u64)>,
+}
+
+#[derive(Default)]
+struct SharedWorkspaceName {
+    space_id: Option<String>,
+    applied_name: Option<String>,
+    pending_rename: Option<(u64, String)>,
 }
 
 impl DesktopWorkspaceNames {
@@ -54,17 +63,14 @@ impl DesktopWorkspaceNames {
         runtimes: &crate::terminal::TerminalRuntimeRegistry,
         live: &HashMap<&crate::core::CoreTerminalRef, &CoreTerminal>,
     ) -> bool {
-        if self.spaces.is_empty() {
-            return false;
-        }
-        if self.applied.len() > workspaces.len() {
+        if self.workspaces.len() > workspaces.len() {
             let active_ids: HashSet<_> = workspaces.iter().map(|ws| ws.id.as_str()).collect();
-            self.applied
+            self.workspaces
                 .retain(|id, _| active_ids.contains(id.as_str()));
         }
         let mut changed = false;
         for workspace in workspaces {
-            let name = workspace.tabs.iter().find_map(|tab| {
+            let space = workspace.tabs.iter().find_map(|tab| {
                 tab.panes
                     .get(&tab.root_pane)
                     .into_iter()
@@ -77,32 +83,107 @@ impl DesktopWorkspaceNames {
                             .get(&reference.address)
                             .map(String::as_str)
                             .or_else(|| desktop::space_id_from_labels(&terminal.labels))
-                            .and_then(|id| self.spaces.get(id))
+                            .and_then(|id| self.spaces.get_key_value(id))
                     })
             });
-            let Some(name) = name else {
+            let Some((space_id, name)) = space else {
+                if let Some(state) = self.workspaces.get_mut(&workspace.id) {
+                    state.space_id = None;
+                }
                 continue;
             };
-            // Keep a local rename when Desktop republishes an unchanged name.
-            if self.applied.get(&workspace.id) == name.as_ref() {
+            let state = self.workspaces.entry(workspace.id.clone()).or_default();
+            if state.space_id.as_ref() != Some(space_id) {
+                state.space_id = Some(space_id.clone());
+                if state.pending_rename.is_some() {
+                    state.applied_name.clone_from(name);
+                }
+            }
+            // A snapshot can arrive while the local rename is being published.
+            if state.pending_rename.is_some() || &state.applied_name == name {
                 continue;
             }
-            if let Some(name) = name {
-                self.applied.insert(workspace.id.clone(), name.clone());
-                if workspace.custom_name.as_ref() != Some(name) {
-                    workspace.set_custom_name(name.clone());
-                    changed = true;
-                }
-            } else if self.applied.remove(&workspace.id) == workspace.custom_name {
-                workspace.custom_name = None;
+            if (name.is_some() || state.applied_name == workspace.custom_name)
+                && &workspace.custom_name != name
+            {
+                workspace.custom_name.clone_from(name);
                 changed = true;
             }
+            state.applied_name.clone_from(name);
         }
         changed
     }
 }
 
 impl App {
+    pub(super) fn queue_core_space_rename(&mut self, index: usize, name: &str) {
+        if !crate::core::enabled() {
+            return;
+        }
+        let workspace = &self.state.workspaces[index];
+        let names = &mut self.core_desktop_names;
+        names.rename_sequence += 1;
+        names
+            .workspaces
+            .entry(workspace.id.clone())
+            .or_default()
+            .pending_rename = Some((names.rename_sequence, name.to_owned()));
+    }
+
+    fn start_core_space_rename(&mut self) {
+        let names = &mut self.core_desktop_names;
+        if names.rename_in_flight.is_some() {
+            return;
+        }
+        let next = self.state.workspaces.iter().filter_map(|workspace| {
+            let state = names.workspaces.get(&workspace.id)?;
+            let (sequence, name) = state.pending_rename.as_ref()?;
+            Some((&workspace.id, state.space_id.as_ref()?, *sequence, name))
+        });
+        let Some((workspace_id, space_id, sequence, name)) =
+            next.min_by_key(|(_, _, sequence, _)| *sequence)
+        else {
+            return;
+        };
+        names.rename_in_flight = Some((workspace_id.clone(), sequence));
+        let (space_id, name) = (space_id.clone(), name.clone());
+        let events = self.event_tx.clone();
+        tokio::task::spawn_blocking(move || {
+            let result =
+                desktop_sync::rename_space(&space_id, &name).map_err(|err| err.to_string());
+            let _ = events.blocking_send(AppEvent::CoreSpaceRenameFinished(result));
+        });
+    }
+
+    pub(super) fn finish_core_space_rename(&mut self, result: Result<(), String>) -> bool {
+        let Some((workspace_id, sequence)) = self.core_desktop_names.rename_in_flight.take() else {
+            return false;
+        };
+        if let Some(state) = self.core_desktop_names.workspaces.get_mut(&workspace_id) {
+            if state
+                .pending_rename
+                .as_ref()
+                .is_some_and(|(id, _)| *id == sequence)
+            {
+                state.pending_rename = None;
+            }
+        }
+        let Err(context) = result else {
+            return false;
+        };
+        tracing::warn!(%context, "could not rename shared Desktop space");
+        let previous = self.state.toast.take();
+        self.state.toast = Some(super::state::ToastNotification {
+            kind: ToastKind::NeedsAttention,
+            title: "Could not rename Desktop space".into(),
+            context,
+            position: None,
+            target: None,
+        });
+        self.sync_toast_deadline(previous);
+        true
+    }
+
     pub(crate) fn apply_core_catalog(&mut self, update: Result<Catalog, String>) -> bool {
         let catalog = match update {
             Ok(catalog) => catalog,
@@ -238,6 +319,7 @@ impl App {
         if needs_placement && !self.core_placement_in_flight {
             self.start_core_placement(document.as_ref(), &live);
         }
+        self.start_core_space_rename();
         changed
     }
 

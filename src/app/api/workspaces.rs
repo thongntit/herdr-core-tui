@@ -114,6 +114,8 @@ impl App {
         };
         ws.set_custom_name(params.label.clone());
         crate::logging::workspace_renamed(&ws.id);
+        #[cfg(unix)]
+        self.queue_core_space_rename(index, &params.label);
         self.schedule_session_save();
         self.emit_event(EventEnvelope {
             event: EventKind::WorkspaceRenamed,

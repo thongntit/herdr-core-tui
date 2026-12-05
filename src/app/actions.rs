@@ -1392,7 +1392,9 @@ impl AppState {
     pub fn handle_app_event(&mut self, event: AppEvent) -> Vec<PaneStateUpdate> {
         match event {
             #[cfg(unix)]
-            AppEvent::CoreCatalogUpdated(_) | AppEvent::CorePlacementFinished(_) => Vec::new(),
+            AppEvent::CoreCatalogUpdated(_)
+            | AppEvent::CorePlacementFinished(_)
+            | AppEvent::CoreSpaceRenameFinished(_) => Vec::new(),
             AppEvent::PaneDied { pane_id, .. } => {
                 self.handle_pane_died(pane_id);
                 Vec::new()
