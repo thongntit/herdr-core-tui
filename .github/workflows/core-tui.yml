@@ -1,8 +1,10 @@
-name: Core TUI builds
+name: herdrc for Apple Silicon
 
 on:
   push:
+    branches: [main]
   pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -17,11 +19,13 @@ env:
   RUST_TOOLCHAIN_VERSION: 1.96.1
   LIBGHOSTTY_VT_OPTIMIZE: ReleaseFast
   LIBGHOSTTY_VT_SIMD: "true"
+  HERDRC_TARGET: aarch64-apple-darwin
+  HERDRC_ARCHIVE: herdrc-macos-arm64.tar.gz
 
 jobs:
-  checks:
-    name: format and Core transport tests
-    runs-on: ubuntu-22.04
+  macos:
+    name: Test and build on Apple Silicon
+    runs-on: macos-15
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
@@ -33,6 +37,7 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN_VERSION }}
           components: rustfmt
+          targets: ${{ env.HERDRC_TARGET }}
 
       - name: Install Zig
         uses: vercel-labs/setup-zig@83c1594f26b86da8a9a8ddd9b5ee5f3af0f96943 # v1.0.2
@@ -40,9 +45,7 @@ jobs:
           version: 0.16.0
 
       - name: Install build tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y cmake ninja-build
+        run: HOMEBREW_NO_AUTO_UPDATE=1 brew install cmake ninja
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -50,98 +53,77 @@ jobs:
       - name: Test Core connection transport
         run: "cargo test --locked --bin herdr core::"
 
-  build:
-    name: ${{ matrix.platform }} ${{ matrix.arch }}
-    needs: checks
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: macos
-            arch: arm64
-            runner: macos-15
-            target: aarch64-apple-darwin
-          - platform: macos
-            arch: x64
-            runner: macos-15-intel
-            target: x86_64-apple-darwin
-          - platform: linux
-            arch: arm64
-            runner: ubuntu-22.04-arm
-            target: aarch64-unknown-linux-gnu
-          - platform: linux
-            arch: x64
-            runner: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-
-    steps:
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
-        with:
-          persist-credentials: false
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # v1
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN_VERSION }}
-          targets: ${{ matrix.target }}
-
-      - name: Install Zig
-        uses: vercel-labs/setup-zig@83c1594f26b86da8a9a8ddd9b5ee5f3af0f96943 # v1.0.2
-        with:
-          version: 0.16.0
-
-      - name: Install Linux build tools
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y cmake ninja-build
-
-      - name: Install macOS build tools
-        if: runner.os == 'macOS'
-        run: HOMEBREW_NO_AUTO_UPDATE=1 brew install cmake ninja
-
       - name: Build
-        run: cargo build --release --locked --target ${{ matrix.target }}
+        run: cargo build --release --locked --target "$HERDRC_TARGET"
 
       - name: Package archive and checksum
         shell: bash
-        env:
-          TARGET: ${{ matrix.target }}
-          PLATFORM: ${{ matrix.platform }}
-          ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
-          name="herdrc-${PLATFORM}-${ARCH}"
-          archive="${name}.tar.gz"
           stage="$RUNNER_TEMP/core-tui-package"
           mkdir -p "$stage"
-          install -m 755 "target/${TARGET}/release/herdr" "$stage/herdrc"
+          install -m 755 "target/$HERDRC_TARGET/release/herdr" "$stage/herdrc"
           install -m 644 LICENSE "$stage/LICENSE"
+          test "$(lipo -archs "$stage/herdrc")" = arm64
           version_output=$("$stage/herdrc" --version 2>&1)
           printf '%s\n' "$version_output"
           case "$version_output" in
             "herdrc "*) ;;
             *) echo "unexpected executable version output: $version_output" >&2; exit 1 ;;
           esac
-          digest() {
-            if command -v sha256sum >/dev/null 2>&1; then
-              sha256sum "$1"
-            else
-              shasum -a 256 "$1"
-            fi
-          }
-          (cd "$stage" && digest herdrc > SHA256SUMS && digest LICENSE >> SHA256SUMS)
-          tar -czf "$archive" -C "$stage" herdrc LICENSE SHA256SUMS
-          digest "$archive" > "${archive}.sha256"
+          (cd "$stage" && shasum -a 256 herdrc LICENSE > SHA256SUMS)
+          tar -czf "$HERDRC_ARCHIVE" -C "$stage" herdrc LICENSE SHA256SUMS
+          shasum -a 256 "$HERDRC_ARCHIVE" > "$HERDRC_ARCHIVE.sha256"
 
-      - name: Upload downloadable archive
+      - name: Upload release files
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: herdrc-${{ matrix.platform }}-${{ matrix.arch }}
+          name: herdrc-macos-arm64
           path: |
-            herdrc-${{ matrix.platform }}-${{ matrix.arch }}.tar.gz
-            herdrc-${{ matrix.platform }}-${{ matrix.arch }}.tar.gz.sha256
+            ${{ env.HERDRC_ARCHIVE }}
+            ${{ env.HERDRC_ARCHIVE }}.sha256
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 7
+
+  release:
+    name: Publish to GitHub Releases
+    if: github.repository == 'thongntit/herdr-core-tui' && github.ref == 'refs/heads/main'
+    needs: macos
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: herdrc-macos-arm64
+
+      - name: Publish this commit's release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+          if [ "$head" != "$GITHUB_SHA" ]; then
+            echo "A newer main commit is available. Skipping publication."
+            exit 0
+          fi
+
+          sha256sum -c "$HERDRC_ARCHIVE.sha256"
+          tag="herdrc-${GITHUB_SHA:0:12}"
+          if draft=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' 2>/dev/null); then
+            if [ "$draft" = true ]; then
+              gh release upload "$tag" "$HERDRC_ARCHIVE" "$HERDRC_ARCHIVE.sha256" \
+                --repo "$GITHUB_REPOSITORY" --clobber
+              gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+            fi
+            exit 0
+          fi
+
+          notes="$RUNNER_TEMP/herdrc-release-notes.md"
+          printf 'Build for Apple Silicon Macs.\n\nSource commit `%s`.\n\n[Install instructions](%s/%s/blob/%s/docs/next/core-tui.md)\n' \
+            "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_SHA" > "$notes"
+          gh release create "$tag" "$HERDRC_ARCHIVE" "$HERDRC_ARCHIVE.sha256" \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
+            --title "herdrc for Apple Silicon (${GITHUB_SHA:0:12})" --notes-file "$notes"

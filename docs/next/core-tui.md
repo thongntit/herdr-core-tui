@@ -2,37 +2,31 @@
 
 This port uses the interface, keybindings and configuration from Herdr TUI
 0.9.5. It opens the running terminals from Herdr Core (`hc`) and shares those
-programs with Herdr Desktop. The port supports macOS and Linux.
+programs with Herdr Desktop. The release provides a macOS build for Apple
+Silicon. You can also build from source on Linux.
 
-## Install a CI build
+## Install the latest release
 
-Install [Herdr Core (`hc`)](https://herdr.dev/core/) or use the Core that
-Herdr Desktop already runs. Open a successful [Core TUI build](https://github.com/thongntit/herdr-core-tui/actions/workflows/core-tui.yml)
-and download the artifact for your system.
+Use the Core that Herdr Desktop already runs or install `hc` separately.
+[Herdr Core](https://herdr.dev/core/)
 
-| System | Artifact |
-| --- | --- |
-| macOS, Apple Silicon | `herdrc-macos-arm64` |
-| macOS, Intel | `herdrc-macos-x64` |
-| Linux, ARM64 | `herdrc-linux-arm64` |
-| Linux, x86-64 | `herdrc-linux-x64` |
-
-Unzip the GitHub artifact and run these commands from the extracted directory.
-This example uses Apple Silicon. Substitute the archive name for your system.
+Download the archive and its checksum from the latest release.
+[GitHub Releases](https://github.com/thongntit/herdr-core-tui/releases/latest)
 
 ```sh
-tar -xzf herdrc-macos-arm64.tar.gz
-shasum -a 256 -c SHA256SUMS
-install -d ~/.local/bin
-install -m 755 herdrc ~/.local/bin/herdrc
+curl -fLO https://github.com/thongntit/herdr-core-tui/releases/latest/download/herdrc-macos-arm64.tar.gz &&
+curl -fLO https://github.com/thongntit/herdr-core-tui/releases/latest/download/herdrc-macos-arm64.tar.gz.sha256 &&
+shasum -a 256 -c herdrc-macos-arm64.tar.gz.sha256 &&
+tar -xzf herdrc-macos-arm64.tar.gz &&
+install -d ~/.local/bin &&
+install -m 755 herdrc ~/.local/bin/herdrc &&
 ~/.local/bin/herdrc
 ```
 
-On Linux, use `sha256sum -c SHA256SUMS` to verify the binary.
-
 ## Build from source
 
-Install `hc`, Rust via rustup, and Zig 0.16.0. Build from this checkout.
+To build on macOS or Linux, install `hc`, Rust via rustup, and Zig 0.16.0.
+Build from this checkout.
 
 ```sh
 cargo build --release --locked
