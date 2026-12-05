@@ -152,7 +152,7 @@ impl EndpointRegistry {
         negotiation: EndpointNegotiation,
         surface_active: bool,
     ) {
-        let health = (!endpoint_id.is_local() && negotiation.supports_health_check())
+        let health = (!endpoint_id.uses_local_transport() && negotiation.supports_health_check())
             .then(|| EndpointHealth::new(Instant::now()));
         if let Some(mut previous) = self.connections.insert(
             endpoint_id,

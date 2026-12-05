@@ -62,11 +62,27 @@ impl App {
         } else {
             return encode_error(id, "workspace_not_found", "no active workspace");
         };
+        #[cfg(unix)]
+        let core_machine = self
+            .state
+            .workspaces
+            .get(ws_idx)
+            .and_then(|workspace| workspace.focused_pane_id())
+            .and_then(|pane| self.core_machine_for_pane(ws_idx, pane))
+            .map(str::to_owned);
         let cwd = cwd.map(PathBuf::from).unwrap_or_else(|| {
-            self.resolve_new_terminal_cwd(self.focused_pane_cwd_in_workspace(ws_idx))
+            let follow_cwd = self.focused_pane_cwd_in_workspace(ws_idx);
+            #[cfg(unix)]
+            if let (Some(_), Some(cwd)) = (&core_machine, &follow_cwd) {
+                return cwd.clone();
+            }
+            self.resolve_new_terminal_cwd(follow_cwd)
         });
         let (rows, cols) = self.state.new_pane_size(crate::ui::NewPanePlacement::Alone);
         let default_shell = self.state.default_shell.clone();
+        let shell_config = crate::pane::PaneShellConfig::new(&default_shell, self.state.shell_mode);
+        #[cfg(unix)]
+        let shell_config = shell_config.on_core_machine(core_machine.as_deref());
         let scrollback_limit_bytes = self.state.pane_scrollback_limit_bytes;
         let host_terminal_theme = self.state.host_terminal_theme;
         let host_terminal_appearance = self.state.host_terminal_appearance;
@@ -87,7 +103,7 @@ impl App {
                     scrollback_limit_bytes,
                     host_terminal_theme,
                     host_terminal_appearance,
-                    crate::pane::PaneShellConfig::new(&default_shell, self.state.shell_mode),
+                    shell_config,
                     extra_env,
                 )
             });

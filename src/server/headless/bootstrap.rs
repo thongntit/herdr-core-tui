@@ -59,9 +59,11 @@ pub fn run_server() -> io::Result<()> {
     let result = rt.block_on(async {
         let policy = app::AppPolicy::PRODUCTION;
         #[cfg(unix)]
-        let core_catalog = crate::core::enabled()
-            .then(crate::core::catalog::prepare)
-            .transpose()?;
+        let core_catalog = if crate::core::enabled() {
+            Some(crate::core::catalog::prepare().await?)
+        } else {
+            None
+        };
         #[cfg(unix)]
         let policy = if core_catalog.is_some() {
             app::AppPolicy::CORE

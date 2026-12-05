@@ -45,7 +45,7 @@ pub(crate) enum ClientEndpointFocusTarget {
 
 impl ClientShellState {
     pub(crate) fn set_endpoint_catalog(&mut self, profiles: &[SavedSshEndpoint]) {
-        let mut next = Vec::with_capacity(profiles.len().saturating_add(1));
+        let mut next = Vec::with_capacity(profiles.len().saturating_add(2));
         let local = self
             .endpoints
             .iter()
@@ -53,6 +53,14 @@ impl ClientShellState {
             .cloned()
             .unwrap_or_else(local_endpoint);
         next.push(local);
+        if let Some(classic) = self
+            .endpoints
+            .iter()
+            .find(|endpoint| endpoint.endpoint_id == ClientEndpointId::Classic)
+            .cloned()
+        {
+            next.push(classic);
+        }
         for profile in profiles {
             let endpoint_id = ClientEndpointId::Ssh(profile.id.clone());
             let previous = self
@@ -102,6 +110,29 @@ impl ClientShellState {
                 .any(|endpoint| &endpoint.endpoint_id == endpoint_id)
         });
         self.endpoints = next;
+    }
+
+    pub(crate) fn ensure_classic_endpoint(&mut self) {
+        if self
+            .endpoints
+            .iter()
+            .any(|endpoint| endpoint.endpoint_id == ClientEndpointId::Classic)
+        {
+            return;
+        }
+        self.endpoints.push(ClientShellEndpoint {
+            endpoint_id: ClientEndpointId::Classic,
+            label: "Classic".into(),
+            status: ClientEndpointStatus::Online,
+            snapshot: None,
+            snapshot_generation: None,
+            agent_recency: HashMap::new(),
+            agent_presentation: Default::default(),
+            agent_view_projection: None,
+            pending_agent_view_projection: None,
+            agent_view_projection_supported: false,
+            methods: None,
+        });
     }
 
     pub(crate) fn select_unavailable_local(&mut self) {
@@ -732,7 +763,12 @@ pub(super) fn endpoint_status_presentation(
 pub(super) fn local_endpoint() -> ClientShellEndpoint {
     ClientShellEndpoint {
         endpoint_id: ClientEndpointId::Local,
-        label: "Local".into(),
+        label: if crate::core::enabled() {
+            "Core"
+        } else {
+            "Local"
+        }
+        .into(),
         status: ClientEndpointStatus::Online,
         snapshot: None,
         snapshot_generation: None,

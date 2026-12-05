@@ -2,8 +2,9 @@
 
 This port uses the interface, keybindings and configuration from Herdr TUI
 0.9.5. It opens the running terminals from Herdr Core (`hc`) and shares those
-programs with Herdr Desktop. The release provides a macOS build for Apple
-Silicon. You can also build from source on Linux.
+programs with Herdr Desktop. The same sidebar can show Classic Herdr sessions
+alongside Core spaces. The release provides a macOS build for Apple Silicon.
+You can also build from source on Linux.
 
 ## Install the latest release
 
@@ -43,14 +44,18 @@ herdrc
 
 The port uses the normal Herdr TUI `config.toml`, including custom keys and
 themes. It looks for the same Core socket as `hc`, including `HC_SESSION`
-and `HC_SOCKET`. Run it on the Core host or in an SSH login to that host.
+and `HC_SOCKET`.
 
-## Remote hosts
+## Local and remote sessions
 
-`herdrc --remote workbox` uses the classic Herdr TUI SSH bridge and
-opens the classic Herdr session on `workbox`. To open the sessions shared
-with Herdr Desktop on a remote Core, install the port on that Core host and
-run `ssh -t workbox herdrc`.
+- **Core** shows the spaces shared with Herdr Desktop. To add a remote Core,
+  run `hc machine add workbox`. The remote needs `hc`. Existing remote spaces,
+  tabs and terminal splits appear under Core.
+- **Classic** appears when your default local `herdr` server is running.
+  Start it with `herdr` if needed.
+- Add a Classic SSH host to the sidebar with
+  `herdrc machine add workbox --label Workbox`. The remote needs `herdr`.
+  Use `herdrc --remote workbox` to open that Classic session directly.
 
 ## Shared terminals
 

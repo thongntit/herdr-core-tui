@@ -40,6 +40,11 @@ pub fn client_socket_path() -> PathBuf {
     )
 }
 
+/// Default legacy-session client socket, independent of Core's coordinator socket.
+pub(crate) fn default_classic_client_socket_path() -> PathBuf {
+    crate::config::config_dir().join("herdr-client.sock")
+}
+
 pub(crate) fn client_socket_path_from_overrides(
     api_socket_override: Option<&str>,
     client_socket_override: Option<&str>,

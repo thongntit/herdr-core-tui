@@ -1,12 +1,13 @@
 //! Project the live Core catalog into Herdr's existing workspace model.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Instant;
 
 use ratatui::layout::Direction;
 
-use crate::core::catalog::{Catalog, CoreTerminal};
+use crate::core::catalog::{Catalog, CoreTerminal, DesktopLayout};
 use crate::core::desktop::{self, DesktopNode, DesktopNodeKind, SplitDirection};
 use crate::core::desktop_sync::{self, Anchor, Placement};
 use crate::detect::{self, AgentState};
@@ -18,40 +19,119 @@ use crate::workspace::{Tab, Workspace};
 
 use super::{App, Mode, ToastKind};
 
-type Pending<'a> = HashMap<&'a str, &'a CoreTerminal>;
+type AdoptedPanes = HashMap<String, (PaneId, PaneState)>;
+
+struct Pending<'a> {
+    terminals: HashMap<&'a str, &'a CoreTerminal>,
+    adopted: AdoptedPanes,
+}
 
 #[derive(Default)]
 pub(super) struct DesktopWorkspaceNames {
-    version: Option<u64>,
-    spaces: HashMap<String, Option<String>>,
-    terminal_spaces: HashMap<String, String>,
+    documents: BTreeMap<Option<String>, (Option<u64>, Arc<desktop::DesktopDocument>)>,
+    spaces: HashMap<String, HashMap<String, Option<String>>>,
+    locations: HashMap<String, DesktopLocation>,
     workspaces: HashMap<String, SharedWorkspaceName>,
     rename_sequence: u64,
     rename_in_flight: Option<(String, u64)>,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct DesktopSpaceTarget {
+    machine: Option<String>,
+    space_id: String,
+}
+
+#[derive(Clone)]
+struct DesktopLocation {
+    space: DesktopSpaceTarget,
+    tab_id: String,
+}
+
 #[derive(Default)]
 struct SharedWorkspaceName {
-    space_id: Option<String>,
+    target: Option<DesktopSpaceTarget>,
     applied_name: Option<String>,
     pending_rename: Option<(u64, String)>,
 }
 
 impl DesktopWorkspaceNames {
-    fn index(&mut self, document: Option<&desktop::DesktopDocument>, version: Option<u64>) {
-        self.version = version;
-        self.spaces.clear();
-        self.terminal_spaces.clear();
-        for space in document.into_iter().flat_map(|doc| &doc.spaces) {
-            if space.id.is_empty() {
+    fn update_documents(&mut self, layouts: Vec<DesktopLayout>, terminals: &[CoreTerminal]) {
+        let owners: HashSet<_> = terminals
+            .iter()
+            .filter_map(|terminal| terminal.reference.machine_and_id().0)
+            .collect();
+        let old_len = self.documents.len();
+        self.documents.retain(|machine, _| {
+            machine
+                .as_deref()
+                .is_none_or(|machine| owners.contains(machine))
+        });
+        let mut changed = self.documents.len() != old_len;
+        for layout in layouts {
+            let Some(value) = layout.value else {
+                changed |= self.documents.remove(&layout.machine).is_some();
+                continue;
+            };
+            if self
+                .documents
+                .get(&layout.machine)
+                .is_some_and(|(version, document)| {
+                    *version == layout.version && document.raw == value
+                })
+            {
                 continue;
             }
-            self.spaces.insert(space.id.clone(), label(&space.name));
-            for tab in &space.tabs {
-                for address in tab.root.iter().flat_map(DesktopNode::terminal_ids) {
-                    self.terminal_spaces
-                        .entry(address.to_owned())
-                        .or_insert_with(|| space.id.clone());
+            match desktop::parse_document(value) {
+                Ok(mut document) => {
+                    if let Some(machine) = layout.machine.as_deref() {
+                        document.qualify_terminals(machine);
+                    }
+                    self.documents
+                        .insert(layout.machine, (layout.version, Arc::new(document)));
+                    changed = true;
+                }
+                Err(err) => {
+                    tracing::warn!(%err, machine = ?layout.machine, "could not read Herdr Desktop layout");
+                }
+            }
+        }
+        if !changed {
+            return;
+        }
+        self.spaces.clear();
+        self.locations.clear();
+        // A terminal's own machine takes precedence over a cross-machine
+        // reference in the local Desktop document.
+        for (machine, (_, document)) in self.documents.iter().rev() {
+            let names = self
+                .spaces
+                .entry(machine.clone().unwrap_or_default())
+                .or_default();
+            for space in &document.spaces {
+                if space.id.is_empty() {
+                    continue;
+                }
+                names.insert(space.id.clone(), label(&space.name));
+                for tab in &space.tabs {
+                    for address in tab.root.iter().flat_map(DesktopNode::terminal_ids) {
+                        if machine.as_deref().is_some_and(|machine| {
+                            address
+                                .split_once('/')
+                                .is_none_or(|(owner, _)| owner != machine)
+                        }) {
+                            continue;
+                        }
+                        self.locations.entry(address.to_owned()).or_insert_with(|| {
+                            DesktopLocation {
+                                space: DesktopSpaceTarget {
+                                    machine: machine.clone(),
+                                    space_id: space.id.clone(),
+                                },
+                                tab_id: tab.id.clone(),
+                            }
+                        });
+                    }
                 }
             }
         }
@@ -79,22 +159,39 @@ impl DesktopWorkspaceNames {
                         let reference =
                             runtimes.get(&pane.attached_terminal_id)?.core_reference()?;
                         let terminal = live.get(reference)?;
-                        self.terminal_spaces
-                            .get(&reference.address)
-                            .map(String::as_str)
-                            .or_else(|| desktop::space_id_from_labels(&terminal.labels))
-                            .and_then(|id| self.spaces.get_key_value(id))
+                        let (machine, space_id) =
+                            if let Some(location) = self.locations.get(&reference.address) {
+                                (
+                                    location.space.machine.as_deref(),
+                                    location.space.space_id.as_str(),
+                                )
+                            } else {
+                                (
+                                    reference.machine_and_id().0,
+                                    desktop::space_id_from_labels(&terminal.labels)?,
+                                )
+                            };
+                        let name = self
+                            .spaces
+                            .get(machine.unwrap_or_default())?
+                            .get(space_id)?;
+                        Some((machine, space_id, name))
                     })
             });
-            let Some((space_id, name)) = space else {
+            let Some((machine, space_id, name)) = space else {
                 if let Some(state) = self.workspaces.get_mut(&workspace.id) {
-                    state.space_id = None;
+                    state.target = None;
                 }
                 continue;
             };
             let state = self.workspaces.entry(workspace.id.clone()).or_default();
-            if state.space_id.as_ref() != Some(space_id) {
-                state.space_id = Some(space_id.clone());
+            if !state.target.as_ref().is_some_and(|target| {
+                target.machine.as_deref() == machine && target.space_id == space_id
+            }) {
+                state.target = Some(DesktopSpaceTarget {
+                    machine: machine.map(str::to_owned),
+                    space_id: space_id.to_owned(),
+                });
                 if state.pending_rename.is_some() {
                     state.applied_name.clone_from(name);
                 }
@@ -138,19 +235,20 @@ impl App {
         let next = self.state.workspaces.iter().filter_map(|workspace| {
             let state = names.workspaces.get(&workspace.id)?;
             let (sequence, name) = state.pending_rename.as_ref()?;
-            Some((&workspace.id, state.space_id.as_ref()?, *sequence, name))
+            Some((&workspace.id, state.target.as_ref()?, *sequence, name))
         });
-        let Some((workspace_id, space_id, sequence, name)) =
+        let Some((workspace_id, target, sequence, name)) =
             next.min_by_key(|(_, _, sequence, _)| *sequence)
         else {
             return;
         };
         names.rename_in_flight = Some((workspace_id.clone(), sequence));
-        let (space_id, name) = (space_id.clone(), name.clone());
+        let (target, name) = (target.clone(), name.clone());
         let events = self.event_tx.clone();
         tokio::task::spawn_blocking(move || {
             let result =
-                desktop_sync::rename_space(&space_id, &name).map_err(|err| err.to_string());
+                desktop_sync::rename_space(target.machine.as_deref(), &target.space_id, &name)
+                    .map_err(|err| err.to_string());
             let _ = events.blocking_send(AppEvent::CoreSpaceRenameFinished(result));
         });
     }
@@ -188,7 +286,9 @@ impl App {
         let catalog = match update {
             Ok(catalog) => catalog,
             Err(err) => {
-                self.core_desktop_names.version = None;
+                self.core_desktop_names.documents.clear();
+                self.core_desktop_names.spaces.clear();
+                self.core_desktop_names.locations.clear();
                 let previous = self.state.toast.take();
                 self.state.toast = Some(super::state::ToastNotification {
                     kind: ToastKind::NeedsAttention,
@@ -206,7 +306,7 @@ impl App {
             .iter()
             .map(|terminal| (&terminal.reference, terminal))
             .collect();
-        let attached: HashMap<_, _> = self
+        let mut attached: HashMap<_, _> = self
             .terminal_runtimes
             .iter()
             .filter_map(|(id, runtime)| Some((runtime.core_reference()?.clone(), id.clone())))
@@ -248,35 +348,41 @@ impl App {
             }
         }
 
-        let mut pending: Pending<'_> = catalog
-            .terminals
-            .iter()
-            .filter(|terminal| !attached.contains_key(&terminal.reference))
-            .map(|terminal| (terminal.reference.address.as_str(), terminal))
-            .collect();
-        let previous_count = pending.len();
+        self.core_desktop_names
+            .update_documents(catalog.layouts, &catalog.terminals);
+        let (adopted, active_adopted) = self.adopt_remote_fallbacks(&live, &mut attached);
+        let mut pending = Pending {
+            terminals: catalog
+                .terminals
+                .iter()
+                .filter(|terminal| !attached.contains_key(&terminal.reference))
+                .map(|terminal| (terminal.reference.address.as_str(), terminal))
+                .collect(),
+            adopted,
+        };
+        let previous_count = pending.terminals.len();
         let needs_placement = catalog
             .terminals
             .iter()
             .any(CoreTerminal::needs_desktop_placement);
-        let refresh_names = catalog.desktop_version.is_none()
-            || catalog.desktop_version != self.core_desktop_names.version;
-        let document = if !pending.is_empty() || needs_placement || refresh_names {
-            catalog.desktop.and_then(|layout| {
-                desktop::parse_document(layout)
-                    .inspect_err(|err| tracing::warn!(%err, "could not read Herdr Desktop layout"))
-                    .ok()
-            })
-        } else {
-            None
-        };
-        if refresh_names {
-            self.core_desktop_names
-                .index(document.as_ref(), catalog.desktop_version);
-        }
-        if !pending.is_empty() {
-            if let Some(document) = document.as_ref() {
-                self.import_desktop_tabs(document, &catalog.terminals, &attached, &mut pending);
+        if !pending.terminals.is_empty() {
+            let documents: Vec<_> = self
+                .core_desktop_names
+                .documents
+                .iter()
+                .rev()
+                .map(|(machine, (_, doc))| (machine.clone(), Arc::clone(doc)))
+                .collect();
+            let locations = self.core_desktop_names.locations.clone();
+            for (machine, document) in documents {
+                self.import_desktop_tabs(
+                    machine.as_deref(),
+                    &document,
+                    &locations,
+                    &catalog.terminals,
+                    &attached,
+                    &mut pending,
+                );
             }
             // A terminal created by `hc run` can have no Desktop placement.
             // Give it a normal Herdr workspace so it is always reachable.
@@ -284,11 +390,7 @@ impl App {
                 if let Some((root, pane)) =
                     self.take_core_pane(&core.reference.address, &mut pending)
                 {
-                    let label = core
-                        .name
-                        .as_deref()
-                        .and_then(label)
-                        .or_else(|| Some(core.reference.address.clone()));
+                    let label = Some(fallback_label(core));
                     let (pane_id, pane_state) = pane;
                     let tab = self.core_tab(None, root, vec![(pane_id, pane_state)]);
                     let ws = Workspace::from_tab(label, core.current_cwd().to_owned(), tab);
@@ -297,7 +399,23 @@ impl App {
                 }
             }
         }
-        let attached_new_terminals = pending.len() != previous_count;
+        if let Some(pane) = active_adopted {
+            let target =
+                self.state
+                    .workspaces
+                    .iter()
+                    .enumerate()
+                    .find_map(|(ws_idx, workspace)| {
+                        Some((ws_idx, workspace.find_tab_index_for_pane(pane)?))
+                    });
+            if let Some((ws_idx, tab_idx)) = target {
+                self.state.switch_workspace_tab(ws_idx, tab_idx);
+                self.state.workspaces[ws_idx].tabs[tab_idx]
+                    .layout
+                    .focus_pane(pane);
+            }
+        }
+        let attached_new_terminals = pending.terminals.len() != previous_count;
         if attached_new_terminals
             && self.state.active.is_none()
             && !self.state.workspaces.is_empty()
@@ -317,25 +435,123 @@ impl App {
             changed = true;
         }
         if needs_placement && !self.core_placement_in_flight {
-            self.start_core_placement(document.as_ref(), &live);
+            self.start_core_placement(&live);
         }
         self.start_core_space_rename();
         changed
     }
 
+    // Before remote Desktop documents were available, each claimed terminal
+    // could have been restored in a synthetic workspace of its own. Reuse the
+    // pane and its live attachment when the layout becomes available.
+    fn adopt_remote_fallbacks(
+        &mut self,
+        live: &HashMap<&crate::core::CoreTerminalRef, &CoreTerminal>,
+        attached: &mut HashMap<crate::core::CoreTerminalRef, TerminalId>,
+    ) -> (AdoptedPanes, Option<PaneId>) {
+        let candidates: Vec<_> = self
+            .state
+            .workspaces
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, workspace)| {
+                let [tab] = workspace.tabs.as_slice() else {
+                    return None;
+                };
+                if workspace.worktree_space.is_some()
+                    || tab.custom_name.is_some()
+                    || tab.panes.len() != 1
+                    || self
+                        .core_desktop_names
+                        .workspaces
+                        .get(&workspace.id)
+                        .is_some_and(|previous| previous.target.is_some())
+                {
+                    return None;
+                }
+                let reference = self
+                    .terminal_runtimes
+                    .get(tab.terminal_id(tab.root_pane)?)?
+                    .core_reference()?;
+                let machine = reference.machine_and_id().0?;
+                let core = live.get(reference)?;
+                let location = self.core_desktop_names.locations.get(&reference.address)?;
+                if location.space.machine.as_deref() != Some(machine)
+                    || workspace.custom_name.as_deref() != Some(fallback_label(core).as_str())
+                {
+                    return None;
+                }
+                let (_, document) = self
+                    .core_desktop_names
+                    .documents
+                    .get(&location.space.machine)?;
+                let space = document
+                    .spaces
+                    .iter()
+                    .find(|space| space.id == location.space.space_id)?;
+                if space.tabs.len() == 1
+                    && space.tabs[0].name.trim().is_empty()
+                    && space.tabs[0]
+                        .root
+                        .iter()
+                        .flat_map(DesktopNode::terminal_ids)
+                        .count()
+                        == 1
+                {
+                    return None;
+                }
+                Some((idx, tab.root_pane, reference.clone()))
+            })
+            .collect();
+        let mut adopted = AdoptedPanes::new();
+        let mut active_adopted = None;
+        let previous_active = self.state.active;
+        let mut closed = Vec::new();
+        for (idx, pane, reference) in candidates {
+            let public_id = self.public_pane_id(idx, pane);
+            let Some(taken) = self.state.workspaces[idx].take_pane_for_move(pane) else {
+                continue;
+            };
+            if let Some(public_id) = public_id {
+                self.state.public_pane_id_aliases.insert(public_id, pane);
+            }
+            if previous_active == Some(idx) {
+                active_adopted = Some(pane);
+            }
+            attached.remove(&reference);
+            adopted.insert(reference.address, (pane, taken.moved.pane_state));
+            closed.push(idx);
+        }
+        if !closed.is_empty() {
+            self.state.close_workspaces(closed);
+        }
+        (adopted, active_adopted)
+    }
+
+    pub(super) fn core_machine_for_pane(&self, ws_idx: usize, pane: PaneId) -> Option<&str> {
+        let workspace = self.state.workspaces.get(ws_idx)?;
+        let tab = workspace
+            .tabs
+            .get(workspace.find_tab_index_for_pane(pane)?)?;
+        let reference = self
+            .terminal_runtimes
+            .get(tab.terminal_id(pane)?)?
+            .core_reference()?;
+        reference.machine_and_id().0
+    }
+
     fn start_core_placement(
         &mut self,
-        existing: Option<&desktop::DesktopDocument>,
         live: &HashMap<&crate::core::CoreTerminalRef, &CoreTerminal>,
     ) {
         let mut locations = HashMap::new();
-        for space in existing.into_iter().flat_map(|doc| &doc.spaces) {
-            for tab in &space.tabs {
-                for id in tab.root.iter().flat_map(DesktopNode::terminal_ids) {
-                    locations
-                        .entry(id)
-                        .or_insert_with(|| (space.id.clone(), tab.id.clone()));
-                }
+        for (address, location) in &self.core_desktop_names.locations {
+            let owner = address.split_once('/').map(|(machine, _)| machine);
+            if location.space.machine.as_deref() == owner {
+                locations.insert(
+                    address.as_str(),
+                    (location.space.space_id.clone(), location.tab_id.clone()),
+                );
             }
         }
         for terminal in live.values() {
@@ -348,70 +564,73 @@ impl App {
 
         let lookup = |tab: &Tab, pane: PaneId| {
             let runtime = self.terminal_runtimes.get(tab.terminal_id(pane)?)?;
-            let terminal = *live.get(runtime.core_reference()?)?;
-            (!terminal.reference.address.contains('/')).then_some(terminal)
+            live.get(runtime.core_reference()?).copied()
         };
         let mut placements = Vec::new();
         for workspace in &self.state.workspaces {
-            let tabs: Vec<_> = workspace
-                .tabs
-                .iter()
-                .map(|tab| {
-                    let records: Vec<_> = tab
-                        .layout
-                        .pane_ids()
-                        .into_iter()
-                        .filter_map(|pane| Some((pane, lookup(tab, pane)?)))
-                        .collect();
-                    (tab, records)
-                })
-                .collect();
-            let Some((_, first_terminal)) = tabs.iter().find_map(|(_, records)| records.first())
-            else {
-                continue;
-            };
-            let matching_workspace =
-                tabs.iter()
-                    .flat_map(|(_, records)| records)
+            let mut by_machine = BTreeMap::<_, BTreeMap<_, Vec<_>>>::new();
+            for (tab_idx, tab) in workspace.tabs.iter().enumerate() {
+                for pane in tab.layout.pane_ids() {
+                    if let Some(core) = lookup(tab, pane) {
+                        by_machine
+                            .entry(core.reference.machine_and_id().0)
+                            .or_default()
+                            .entry(tab_idx)
+                            .or_default()
+                            .push((pane, core));
+                    }
+                }
+            }
+            for tabs in by_machine.into_values() {
+                let Some((_, first_terminal)) =
+                    tabs.values().next().and_then(|panes| panes.first())
+                else {
+                    continue;
+                };
+                let fallback_space = tabs
+                    .values()
+                    .flatten()
                     .find_map(|(_, core)| {
                         locations
                             .get(core.reference.address.as_str())
-                            .map(|(space, _)| space)
-                    });
-            let fallback_space = matching_workspace
-                .cloned()
-                .unwrap_or_else(|| desktop_id("sp", first_terminal));
-            for (tab, records) in tabs {
-                let matching_tab = records
-                    .iter()
-                    .find_map(|(_, core)| locations.get(core.reference.address.as_str()));
-                let Some((_, first_terminal)) = records.first() else {
-                    continue;
-                };
-                let (space_id, tab_id) = matching_tab
-                    .cloned()
-                    .unwrap_or_else(|| (fallback_space.clone(), desktop_id("tb", first_terminal)));
-                let addresses: HashMap<_, _> = records
-                    .iter()
-                    .map(|(pane, core)| (*pane, core.reference.address.as_str()))
-                    .collect();
-                placements.extend(
-                    records
-                        .into_iter()
-                        .filter(|(_, core)| core.needs_desktop_placement())
-                        .map(|(pane, core)| {
-                            let (_, anchor) = core_anchor(tab.layout.root(), pane, &addresses);
-                            Placement {
-                                terminal: core.reference.clone(),
-                                space_id: space_id.clone(),
-                                space_name: workspace.custom_name.clone().unwrap_or_default(),
-                                folder: workspace.identity_cwd.to_string_lossy().into_owned(),
-                                tab_id: tab_id.clone(),
-                                tab_name: tab.custom_name.clone().unwrap_or_default(),
-                                anchor,
-                            }
-                        }),
-                );
+                            .map(|(space, _)| space.clone())
+                    })
+                    .unwrap_or_else(|| desktop_id("sp", first_terminal));
+
+                for (tab_idx, records) in tabs {
+                    let tab = &workspace.tabs[tab_idx];
+                    let Some((_, first_terminal)) = records.first() else {
+                        continue;
+                    };
+                    let (space_id, tab_id) = records
+                        .iter()
+                        .find_map(|(_, core)| locations.get(core.reference.address.as_str()))
+                        .cloned()
+                        .unwrap_or_else(|| {
+                            (fallback_space.clone(), desktop_id("tb", first_terminal))
+                        });
+                    let addresses: HashMap<_, _> = records
+                        .iter()
+                        .map(|(pane, core)| (*pane, core.reference.machine_and_id().1))
+                        .collect();
+                    placements.extend(
+                        records
+                            .into_iter()
+                            .filter(|(_, core)| core.needs_desktop_placement())
+                            .map(|(pane, core)| {
+                                let (_, anchor) = core_anchor(tab.layout.root(), pane, &addresses);
+                                Placement {
+                                    terminal: core.reference.clone(),
+                                    space_id: space_id.clone(),
+                                    space_name: workspace.custom_name.clone().unwrap_or_default(),
+                                    folder: workspace.identity_cwd.to_string_lossy().into_owned(),
+                                    tab_id: tab_id.clone(),
+                                    tab_name: tab.custom_name.clone().unwrap_or_default(),
+                                    anchor,
+                                }
+                            }),
+                    );
+                }
             }
         }
         if placements.is_empty() {
@@ -466,7 +685,9 @@ impl App {
 
     fn import_desktop_tabs(
         &mut self,
+        machine: Option<&str>,
         document: &desktop::DesktopDocument,
+        locations: &HashMap<String, DesktopLocation>,
         terminals: &[CoreTerminal],
         attached: &HashMap<crate::core::CoreTerminalRef, TerminalId>,
         pending: &mut Pending<'_>,
@@ -475,16 +696,13 @@ impl App {
             let existing_ids: HashSet<_> = terminals
                 .iter()
                 .filter(|core| {
-                    desktop::membership_from_labels(&core.labels)
-                        .is_some_and(|membership| membership.space_id == space.id)
-                        || space
-                            .tabs
-                            .iter()
-                            .filter_map(|tab| tab.root.as_ref())
-                            .any(|root| {
-                                root.terminal_ids()
-                                    .contains(&core.reference.address.as_str())
-                            })
+                    if let Some(location) = locations.get(&core.reference.address) {
+                        location.space.machine.as_deref() == machine
+                            && location.space.space_id == space.id
+                    } else {
+                        core.reference.machine_and_id().0 == machine
+                            && desktop::space_id_from_labels(&core.labels) == Some(&space.id)
+                    }
                 })
                 .filter_map(|core| attached.get(&core.reference))
                 .collect();
@@ -500,6 +718,13 @@ impl App {
                     .root
                     .iter()
                     .flat_map(DesktopNode::terminal_ids)
+                    .filter(|address| {
+                        locations.get(*address).is_some_and(|location| {
+                            location.space.machine.as_deref() == machine
+                                && location.space.space_id == space.id
+                                && location.tab_id == desktop_tab.id
+                        })
+                    })
                     .collect();
                 let reusable =
                     ws_idx.and_then(|idx| {
@@ -528,13 +753,15 @@ impl App {
                     .unwrap_or_default();
                 let mut panes = Vec::new();
                 let mut root = desktop_tab.root.as_ref().and_then(|node| {
-                    self.attach_desktop_node(node, pending, &mut panes, &mut reused)
+                    self.attach_desktop_node(node, &root_ids, pending, &mut panes, &mut reused)
                 });
                 // Labels can arrive before Desktop records its new tree leaf.
                 let absent = terminals.iter().filter(|core| {
-                    desktop::membership_from_labels(&core.labels).is_some_and(|membership| {
-                        membership.space_id == space.id && membership.tab_id == desktop_tab.id
-                    })
+                    core.reference.machine_and_id().0 == machine
+                        && !locations.contains_key(&core.reference.address)
+                        && desktop::membership_from_labels(&core.labels).is_some_and(|membership| {
+                            membership.space_id == space.id && membership.tab_id == desktop_tab.id
+                        })
                 });
                 for core in absent {
                     if let Some((extra, pane)) =
@@ -581,12 +808,16 @@ impl App {
     fn attach_desktop_node(
         &mut self,
         node: &DesktopNode,
+        root_ids: &HashSet<&str>,
         pending: &mut Pending<'_>,
         panes: &mut Vec<(PaneId, PaneState)>,
         reused: &mut HashMap<String, PaneId>,
     ) -> Option<Node> {
         match &node.kind {
             DesktopNodeKind::Terminal { terminal_id } => {
+                if !root_ids.contains(terminal_id.as_str()) {
+                    return None;
+                }
                 if let Some(pane) = reused.remove(terminal_id) {
                     return Some(Node::Pane(pane));
                 }
@@ -607,7 +838,7 @@ impl App {
                     .iter()
                     .zip(weights)
                     .filter_map(|(child, weight)| {
-                        self.attach_desktop_node(child, pending, panes, reused)
+                        self.attach_desktop_node(child, root_ids, pending, panes, reused)
                             .map(|child| (child, *weight))
                     })
                     .collect::<Vec<_>>()
@@ -632,7 +863,11 @@ impl App {
         address: &str,
         pending: &mut Pending<'_>,
     ) -> Option<(Node, (PaneId, PaneState))> {
-        let core = *pending.get(address)?;
+        let core = *pending.terminals.get(address)?;
+        if let Some((pane, state)) = pending.adopted.remove(address) {
+            pending.terminals.remove(address);
+            return Some((Node::Pane(pane), (pane, state)));
+        }
         let id = PaneId::alloc();
         let runtime = TerminalRuntime::attach_core(
             id,
@@ -646,7 +881,7 @@ impl App {
         )
         .inspect_err(|err| tracing::warn!(terminal = %address, %err, "could not open Core pane"))
         .ok()?;
-        pending.remove(address);
+        pending.terminals.remove(address);
         let terminal_id = TerminalId::alloc();
         let mut terminal = TerminalState::new(terminal_id.clone(), core.current_cwd().to_owned());
         if let Some(name) = core.name.as_deref().and_then(label) {
@@ -687,6 +922,13 @@ fn split(direction: Direction, ratio: f32, first: Node, second: Node) -> Node {
         first: Box::new(first),
         second: Box::new(second),
     }
+}
+
+fn fallback_label(core: &CoreTerminal) -> String {
+    core.name
+        .as_deref()
+        .and_then(label)
+        .unwrap_or_else(|| core.reference.address.clone())
 }
 
 fn desktop_id(prefix: &str, core: &CoreTerminal) -> String {

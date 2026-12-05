@@ -73,6 +73,7 @@ impl fmt::Display for ProfileId {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum ClientEndpointId {
     Local,
+    Classic,
     Ssh(ProfileId),
 }
 
@@ -84,8 +85,13 @@ impl ClientEndpointId {
     pub(crate) fn storage_key(&self) -> String {
         match self {
             Self::Local => "local".into(),
+            Self::Classic => "classic".into(),
             Self::Ssh(profile_id) => format!("ssh:{profile_id}"),
         }
+    }
+
+    pub(crate) fn uses_local_transport(&self) -> bool {
+        matches!(self, Self::Local | Self::Classic)
     }
 }
 

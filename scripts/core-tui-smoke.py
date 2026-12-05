@@ -225,6 +225,19 @@ def test(binary, hc, folder):
             tab for tab in tui("tab", "list")["tabs"] if tab["tab_id"] not in {t["tab_id"] for t in tabs}
         ), None), client.drain)
 
+        def new_tab_published():
+            layout = rpc(core_socket, "doc.get", name="herdr-app")["value"]
+            live_addresses = set(terminals()) - original_addresses
+            return any(
+                tab.get("root", {}).get("content", {}).get("terminal") in live_addresses
+                for space in layout["spaces"] if space["id"] == "space-a"
+                for tab in space["tabs"] if tab.get("root")
+            )
+
+        # The server API can list a new tab before the TUI receives its focus frame.
+        wait_for("new tab to reach the shared layout", new_tab_published, client.drain)
+        client.drain()
+
         def new_panes():
             return [pane for pane in tui("pane", "list").get("panes", []) if pane["tab_id"] == new_tab["tab_id"]]
 

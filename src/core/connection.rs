@@ -25,14 +25,22 @@ const AUTOMATIC_INPUT: u8 = 6;
 
 /// A single JSON-RPC call on the current Herdr Core session.
 pub fn call(method: &str, params: Value) -> io::Result<Value> {
+    call_with_timeout(method, params, Duration::from_secs(15))
+}
+
+pub(crate) fn call_with_timeout(
+    method: &str,
+    params: Value,
+    timeout: Duration,
+) -> io::Result<Value> {
     let stream = connect()?;
     handshake(&stream)?;
+    stream.set_read_timeout(Some(timeout))?;
     exchange(&stream, method, params)
 }
 
 fn exchange(stream: &UnixStream, method: &str, params: Value) -> io::Result<Value> {
     let id = 1;
-    stream.set_read_timeout(Some(Duration::from_secs(15)))?;
     send_json(stream, id, method, params)?;
     let mut reader = stream;
     loop {

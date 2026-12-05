@@ -5,12 +5,12 @@
 
 use ratatui::layout::Direction;
 use serde_json::{json, Map, Value};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::io;
 
 use super::{connection, desktop, CoreTerminalRef};
 
-const DOCUMENT: &str = "herdr-app";
+use super::desktop::DOCUMENT;
 const MAX_ATTEMPTS: usize = 3;
 
 pub(crate) struct Placement {
@@ -32,15 +32,37 @@ pub(crate) struct Anchor {
 }
 
 pub(crate) fn publish(placements: Vec<Placement>) -> io::Result<()> {
-    if placements.is_empty() {
-        return Ok(());
+    let mut by_machine = BTreeMap::<_, Vec<_>>::new();
+    for placement in &placements {
+        by_machine
+            .entry(placement.terminal.machine_and_id().0)
+            .or_default()
+            .push(placement);
     }
+    let mut result = Ok(());
+    for (machine, placements) in by_machine {
+        if let Err(error) = publish_for_machine(machine, &placements) {
+            result = Err(error);
+        }
+    }
+    result
+}
 
+fn document_params(machine: Option<&str>) -> Value {
+    let mut params = json!({"name": DOCUMENT});
+    if let Some(machine) = machine {
+        params["on"] = json!(machine);
+    }
+    params
+}
+
+fn publish_for_machine(machine: Option<&str>, placements: &[&Placement]) -> io::Result<()> {
+    let params = document_params(machine);
     let mut previous_doc: Option<Value> = None;
     let mut removed_targets = HashSet::new();
     for attempt in 0..MAX_ATTEMPTS {
         let terminals = live_terminals()?;
-        let doc = connection::call("doc.get", json!({"name": DOCUMENT}))?;
+        let doc = connection::call("doc.get", params.clone())?;
         let version = doc["version"]
             .as_u64()
             .ok_or_else(|| invalid("Desktop document has no version"))?;
@@ -55,7 +77,7 @@ pub(crate) fn publish(placements: Vec<Placement>) -> io::Result<()> {
             .map_err(|e| invalid(format!("invalid Desktop document: {e}")))?;
 
         if let Some(previous) = &previous_doc {
-            for placement in &placements {
+            for placement in placements {
                 let key = (placement.space_id.clone(), placement.tab_id.clone());
                 if has_target(previous, &key.0, &key.1) && !has_target(&value, &key.0, &key.1) {
                     removed_targets.insert(key);
@@ -66,9 +88,9 @@ pub(crate) fn publish(placements: Vec<Placement>) -> io::Result<()> {
 
         let mut next = value.clone();
         let mut changed = false;
-        for placement in &placements {
+        for placement in placements {
             if !is_live(&terminals, &placement.terminal)
-                || contains_terminal(&next, &placement.terminal.address)
+                || contains_terminal(&next, placement.terminal.machine_and_id().1)
             {
                 continue;
             }
@@ -89,10 +111,10 @@ pub(crate) fn publish(placements: Vec<Placement>) -> io::Result<()> {
         }
 
         if changed {
-            match connection::call(
-                "doc.set",
-                json!({"name": DOCUMENT, "version": version, "value": next}),
-            ) {
+            let mut update = params.clone();
+            update["version"] = json!(version);
+            update["value"] = next.clone();
+            match connection::call("doc.set", update) {
                 Ok(_) => {}
                 Err(error) if is_conflict(&error) && attempt + 1 < MAX_ATTEMPTS => continue,
                 Err(error) => return Err(error),
@@ -101,12 +123,12 @@ pub(crate) fn publish(placements: Vec<Placement>) -> io::Result<()> {
 
         // Reconcile labels from the document's actual final placement. This
         // also repairs a prior successful document write whose label call failed.
-        for placement in &placements {
+        for placement in placements {
             if !is_live(&terminals, &placement.terminal) {
                 continue;
             }
             let Some((space_id, tab_id)) =
-                find_terminal_location(&next, &placement.terminal.address)
+                find_terminal_location(&next, placement.terminal.machine_and_id().1)
             else {
                 continue;
             };
@@ -122,9 +144,10 @@ pub(crate) fn publish(placements: Vec<Placement>) -> io::Result<()> {
 
 /// Rename an existing Desktop space without replacing any of its other fields.
 /// A space removed before the current document read is a safe no-op.
-pub(crate) fn rename_space(space_id: &str, name: &str) -> io::Result<()> {
+pub(crate) fn rename_space(machine: Option<&str>, space_id: &str, name: &str) -> io::Result<()> {
+    let params = document_params(machine);
     for attempt in 0..MAX_ATTEMPTS {
-        let doc = connection::call("doc.get", json!({"name": DOCUMENT}))?;
+        let doc = connection::call("doc.get", params.clone())?;
         let Some(value) = doc.get("value").filter(|value| !value.is_null()) else {
             return Ok(());
         };
@@ -137,10 +160,10 @@ pub(crate) fn rename_space(space_id: &str, name: &str) -> io::Result<()> {
         if !patch_space_name(&mut next, space_id, name)? {
             return Ok(());
         }
-        match connection::call(
-            "doc.set",
-            json!({"name": DOCUMENT, "version": version, "value": next}),
-        ) {
+        let mut update = params.clone();
+        update["version"] = json!(version);
+        update["value"] = next;
+        match connection::call("doc.set", update) {
             Ok(_) => return Ok(()),
             Err(error) if is_conflict(&error) && attempt + 1 < MAX_ATTEMPTS => continue,
             Err(error) => return Err(error),
@@ -219,7 +242,7 @@ fn patch_placement(
     space_id: &str,
     tab_id: &str,
 ) -> io::Result<bool> {
-    if contains_terminal(doc, &placement.terminal.address) {
+    if contains_terminal(doc, placement.terminal.machine_and_id().1) {
         return Ok(false);
     }
     if let Some(anchor) = &placement.anchor {
@@ -413,7 +436,7 @@ fn with_size(mut node: Value, size: Value) -> Value {
 }
 
 fn terminal_leaf(terminal: &CoreTerminalRef, ids: &mut Vec<String>) -> Value {
-    json!({"id":unique_id(terminal,"pane",ids),"type":"block","content":{"terminal":terminal.address}})
+    json!({"id":unique_id(terminal,"pane",ids),"type":"block","content":{"terminal":terminal.machine_and_id().1}})
 }
 
 fn unique_id(terminal: &CoreTerminalRef, kind: &str, ids: &mut Vec<String>) -> String {
@@ -605,6 +628,16 @@ mod tests {
         assert_eq!(doc["spaces"][0]["tabs"][0]["future_tab"], 9);
         assert!(contains_terminal(&doc, "old"));
         assert!(!apply(&mut doc, &placement("new")).unwrap());
+    }
+
+    #[test]
+    fn remote_placement_writes_the_machine_local_terminal_id() {
+        let mut doc = json!({"spaces":[]});
+        let remote = placement("workbox/t1");
+        assert!(apply(&mut doc, &remote).unwrap());
+        assert!(contains_terminal(&doc, "t1"));
+        assert!(!contains_terminal(&doc, "workbox/t1"));
+        assert!(!apply(&mut doc, &remote).unwrap());
     }
 
     #[test]

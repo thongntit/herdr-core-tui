@@ -45,6 +45,7 @@ pub(crate) enum EndpointSupervisorEvent {
 #[derive(Clone)]
 enum ConnectTarget {
     Local(PathBuf),
+    Classic(PathBuf),
     Ssh(super::SavedSshEndpoint),
 }
 
@@ -102,6 +103,13 @@ impl EndpointSupervisors {
             state.next_attempt = None;
         }
         self.endpoints.insert(ClientEndpointId::Local, state);
+    }
+
+    pub(crate) fn add_classic(&mut self, path: PathBuf, now: Instant) {
+        self.endpoints.insert(
+            ClientEndpointId::Classic,
+            ReconnectState::new(ConnectTarget::Classic(path), now),
+        );
     }
 
     pub(crate) fn reconcile_profiles(
@@ -231,7 +239,7 @@ impl EndpointSupervisors {
                 state.attempts = state.attempts.saturating_add(1);
                 let delay = retry_delay(state.attempts);
                 state.next_attempt = Some(
-                    now + if endpoint_id.is_local() {
+                    now + if endpoint_id.uses_local_transport() {
                         delay.min(MAX_LOCAL_RETRY_DELAY)
                     } else {
                         delay
@@ -284,6 +292,19 @@ fn connect_once(
             })?;
             (stream, Box::new(()))
         }
+        ConnectTarget::Classic(path) => {
+            let stream = crate::ipc::connect_local_stream(path).map_err(|error| {
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    std::io::Error::new(
+                        std::io::ErrorKind::ConnectionRefused,
+                        "Classic is unavailable; start its server to reconnect",
+                    )
+                } else {
+                    error
+                }
+            })?;
+            (stream, Box::new(()))
+        }
         ConnectTarget::Ssh(profile) => {
             let connected = crate::remote::connect_saved_ssh(
                 profile.id.as_str(),
@@ -307,7 +328,7 @@ fn connect_once(
         options.endpoint_keybindings,
         options.mouse_capture,
         false,
-        matches!(target, ConnectTarget::Local(_)),
+        matches!(target, ConnectTarget::Local(_) | ConnectTarget::Classic(_)),
     )
     .map_err(handshake_error)?;
     if handshake.encoding != RenderEncoding::SemanticFrame {
@@ -321,7 +342,7 @@ fn connect_once(
         handshake.endpoint_capabilities.unwrap_or_default(),
     );
     if !negotiation.supports_surface_interest()
-        || (!endpoint_id.is_local() && !negotiation.supports_health_check())
+        || (!endpoint_id.uses_local_transport() && !negotiation.supports_health_check())
     {
         return Err(std::io::Error::new(
             std::io::ErrorKind::Unsupported,
@@ -407,6 +428,31 @@ mod tests {
         assert_eq!(
             supervisors.endpoints[&ClientEndpointId::Local].generation,
             Some(1)
+        );
+    }
+
+    #[test]
+    fn classic_companion_reconnect_lane_is_independent_of_saved_ssh_profiles() {
+        let now = Instant::now();
+        let profile = profile();
+        let ssh_id = ClientEndpointId::Ssh(profile.id.clone());
+        let mut supervisors = EndpointSupervisors::new(&[profile], now);
+        let classic_path = PathBuf::from("classic-client.sock");
+        let classic = ClientEndpointId::Classic;
+        supervisors.add_classic(classic_path.clone(), now);
+
+        assert!(matches!(
+            &supervisors.endpoints[&classic].target,
+            ConnectTarget::Classic(path) if path == &classic_path
+        ));
+        assert_eq!(supervisors.reconcile_profiles(&[], now), vec![ssh_id]);
+        assert!(supervisors.endpoints.contains_key(&classic));
+
+        supervisors.endpoints.get_mut(&classic).unwrap().generation = Some(1);
+        assert!(supervisors.disconnected(&classic, 1, now));
+        assert_eq!(
+            supervisors.endpoints[&classic].next_attempt,
+            Some(now + INITIAL_RETRY_DELAY)
         );
     }
 

@@ -2015,6 +2015,8 @@ fn default_pane_shell() -> String {
 pub(crate) struct PaneShellConfig<'a> {
     pub(crate) default_shell: &'a str,
     pub(crate) mode: crate::config::ShellModeConfig,
+    #[cfg(unix)]
+    core_machine: Option<&'a str>,
 }
 
 impl<'a> PaneShellConfig<'a> {
@@ -2022,7 +2024,15 @@ impl<'a> PaneShellConfig<'a> {
         Self {
             default_shell,
             mode,
+            #[cfg(unix)]
+            core_machine: None,
         }
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn on_core_machine(mut self, machine: Option<&'a str>) -> Self {
+        self.core_machine = machine;
+        self
     }
 }
 
@@ -2424,6 +2434,26 @@ impl PaneRuntime {
         render_notify: Arc<Notify>,
         render_dirty: Arc<RenderSignal>,
     ) -> std::io::Result<Self> {
+        #[cfg(unix)]
+        if let Some(machine) = shell_config.core_machine {
+            let core = crate::core::catalog::run_remote_shell(
+                machine,
+                &cwd,
+                &launch_env.extra,
+                rows,
+                cols,
+            )?;
+            return Self::attach_core(
+                pane_id,
+                &core,
+                scrollback_limit_bytes,
+                host_terminal_theme,
+                host_terminal_appearance,
+                events,
+                render_notify,
+                render_dirty,
+            );
+        }
         let windows_powershell_prompt_cwd_reporting =
             uses_windows_powershell_pane_shell(shell_config);
         let mut cmd = if crate::core::enabled()

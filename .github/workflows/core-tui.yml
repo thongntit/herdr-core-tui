@@ -50,8 +50,10 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
-      - name: Test Core connection transport
-        run: "cargo test --locked --bin herdr core::"
+      - name: Test Core and Classic integration contracts
+        run: |
+          cargo test --locked --bin herdr core::
+          cargo test --locked --bin herdr classic_companion
 
       - name: Build
         run: cargo build --release --locked --target "$HERDRC_TARGET"

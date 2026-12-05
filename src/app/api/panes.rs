@@ -64,11 +64,22 @@ impl App {
                 direction,
                 ratio: params.ratio.unwrap_or(0.5),
             });
+        #[cfg(unix)]
+        let core_machine = self
+            .core_machine_for_pane(ws_idx, target_pane_id)
+            .map(str::to_owned);
         let split_cwd = params.cwd.map(std::path::PathBuf::from).or_else(|| {
             let follow_cwd = self.launch_cwd_for_pane_in_workspace(ws_idx, target_pane_id);
+            #[cfg(unix)]
+            if core_machine.is_some() {
+                return follow_cwd;
+            }
             Some(self.resolve_new_terminal_cwd(follow_cwd))
         });
         let default_shell = self.state.default_shell.clone();
+        let shell_config = crate::pane::PaneShellConfig::new(&default_shell, self.state.shell_mode);
+        #[cfg(unix)]
+        let shell_config = shell_config.on_core_machine(core_machine.as_deref());
         let scrollback_limit_bytes = self.state.pane_scrollback_limit_bytes;
         let host_terminal_theme = self.state.host_terminal_theme;
         let host_terminal_appearance = self.state.host_terminal_appearance;
@@ -76,7 +87,6 @@ impl App {
         let Some(ws) = self.state.workspaces.get_mut(ws_idx) else {
             return encode_error(id, "pane_not_found", "pane not found");
         };
-        let shell_config = crate::pane::PaneShellConfig::new(&default_shell, self.state.shell_mode);
         let split_result = match params.ratio {
             Some(ratio) => ws.split_pane_with_ratio(
                 target_pane_id,

@@ -240,7 +240,8 @@ fn run_client_with_mode(
     } else {
         endpoint::EndpointCatalog::default()
     };
-    let federated = endpoint_catalog.has_enabled_ssh();
+    let federated = endpoint_catalog.has_enabled_ssh()
+        || (client_rendered_shell && crate::core::enabled() && !is_remote_client_process());
 
     let initial_stream = match crate::ipc::connect_local_stream(&socket_path) {
         Ok(stream) => Some(stream),
@@ -492,7 +493,9 @@ async fn run_client_loop(
         detached_process_children: Vec::new(),
         shell: config.shell_config.map(shell::ClientShellState::new),
     };
-    let mut federated = endpoint_catalog.has_enabled_ssh();
+    let classic_companion =
+        state.shell.is_some() && crate::core::enabled() && !is_remote_client_process();
+    let mut federated = endpoint_catalog.has_enabled_ssh() || classic_companion;
     if let Some(shell) = state.shell.as_mut() {
         shell.set_host_reports_key_releases(config.host_escape_disambiguation_active);
         shell.set_host_erase_byte(crate::platform::terminal_erase_byte());
@@ -647,6 +650,12 @@ async fn run_client_loop(
             write_stream
                 .connection(&endpoint::ClientEndpointId::Local)
                 .map(|connection| connection.generation),
+            std::time::Instant::now(),
+        );
+    }
+    if classic_companion {
+        supervisors.add_classic(
+            crate::server::socket_paths::default_classic_client_socket_path(),
             std::time::Instant::now(),
         );
     }
@@ -1366,6 +1375,9 @@ async fn run_client_loop(
                         crate::protocol::endpoint::AGENT_VIEW_PROJECTION_CAPABILITY,
                     );
                     let frame = state.shell.as_mut().and_then(|shell| {
+                        if endpoint_id == endpoint::ClientEndpointId::Classic {
+                            shell.ensure_classic_endpoint();
+                        }
                         shell.set_endpoint_methods_for(&endpoint_id, Some(negotiation.methods()));
                         shell.set_endpoint_agent_view_projection_supported(
                             &endpoint_id,
@@ -1405,11 +1417,13 @@ async fn run_client_loop(
                 target,
                 force,
             } => {
-                if !endpoint_catalog.select_endpoint(&endpoint_id) {
-                    continue;
-                }
-                if let Err(error) = endpoint_catalog.store_selection() {
-                    warn!(%error, "failed to persist desired endpoint selection");
+                if endpoint_id != endpoint::ClientEndpointId::Classic {
+                    if !endpoint_catalog.select_endpoint(&endpoint_id) {
+                        continue;
+                    }
+                    if let Err(error) = endpoint_catalog.store_selection() {
+                        warn!(%error, "failed to persist desired endpoint selection");
+                    }
                 }
                 begin_endpoint_activation(
                     &mut state,

@@ -74,6 +74,32 @@ fn state_with_remote() -> (ClientShellState, ClientEndpointId) {
 }
 
 #[test]
+fn classic_companion_is_typed_and_survives_saved_ssh_catalog_refreshes() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let classic = ClientEndpointId::Classic;
+    assert!(!classic.is_local());
+    assert!(classic.uses_local_transport());
+
+    state.ensure_classic_endpoint();
+    assert_eq!(state.endpoint_label(&classic), "Classic");
+    let profile = remote_profile();
+    state.set_endpoint_catalog(std::slice::from_ref(&profile));
+
+    assert_eq!(
+        state
+            .endpoints
+            .iter()
+            .map(|endpoint| endpoint.endpoint_id.clone())
+            .collect::<Vec<_>>(),
+        [
+            ClientEndpointId::Local,
+            ClientEndpointId::Classic,
+            ClientEndpointId::Ssh(profile.id),
+        ]
+    );
+}
+
+#[test]
 fn workspace_navigation_waits_for_the_target_presentation_fence() {
     use crate::client::endpoint::{EndpointNegotiation, EndpointRegistry};
     use crate::client::endpoint_commands::EndpointCommands;

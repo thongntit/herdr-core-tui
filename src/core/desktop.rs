@@ -9,6 +9,8 @@
 use serde_json::{Map, Value};
 use std::{error::Error, fmt};
 
+pub(crate) const DOCUMENT: &str = "herdr-app";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DesktopDocumentError(pub String);
 
@@ -26,6 +28,16 @@ pub struct DesktopDocument {
     pub spaces: Vec<DesktopSpace>,
     /// The entire source value, including top-level fields unknown to this reader.
     pub raw: Value,
+}
+
+impl DesktopDocument {
+    pub(crate) fn qualify_terminals(&mut self, machine: &str) {
+        for tab in self.spaces.iter_mut().flat_map(|space| &mut space.tabs) {
+            if let Some(root) = tab.root.as_mut() {
+                root.qualify_terminals(machine);
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -81,6 +93,20 @@ pub enum DesktopNodeKind {
 }
 
 impl DesktopNode {
+    fn qualify_terminals(&mut self, machine: &str) {
+        match &mut self.kind {
+            DesktopNodeKind::Terminal { terminal_id } if !terminal_id.contains('/') => {
+                *terminal_id = format!("{machine}/{terminal_id}");
+            }
+            DesktopNodeKind::Split { children, .. } => {
+                for child in children {
+                    child.qualify_terminals(machine);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Return terminal references in the same depth-first order as the tree.
     pub fn terminal_ids(&self) -> Vec<&str> {
         let mut result = Vec::new();
@@ -298,6 +324,21 @@ mod tests {
         let root = doc.spaces[0].tabs[0].root.as_ref().unwrap();
         assert_eq!(root.terminal_ids(), vec!["t1", "t2"]);
         assert_eq!(root.raw["children"][0]["id"], "pane-a");
+    }
+
+    #[test]
+    fn remote_terminal_addresses_are_qualified_only_in_the_projection() {
+        let raw = json!({"spaces":[{"tabs":[{"root":{
+            "type":"row", "children":[
+                {"type":"block", "content":{"terminal":"t1"}},
+                {"type":"block", "content":{"terminal":"other/t1"}}
+            ]
+        }}]}]});
+        let mut doc = parse_document(raw.clone()).unwrap();
+        doc.qualify_terminals("workbox");
+        let root = doc.spaces[0].tabs[0].root.as_ref().unwrap();
+        assert_eq!(root.terminal_ids(), vec!["workbox/t1", "other/t1"]);
+        assert_eq!(doc.raw, raw);
     }
 
     #[test]

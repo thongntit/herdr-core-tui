@@ -20,6 +20,16 @@ pub(crate) struct CoreTerminalRef {
     pub(crate) created_ms: u64,
 }
 
+impl CoreTerminalRef {
+    pub(crate) fn machine_and_id(&self) -> (Option<&str>, &str) {
+        self.address
+            .split_once('/')
+            .map_or((None, self.address.as_str()), |(machine, id)| {
+                (Some(machine), id)
+            })
+    }
+}
+
 pub(crate) fn enabled() -> bool {
     cfg!(unix) && std::env::var_os(MODE_ENV).as_deref() == Some(std::ffi::OsStr::new("1"))
 }

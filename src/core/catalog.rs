@@ -1,7 +1,7 @@
 //! Core owns the processes and their status. The TUI maintains a projection for
 //! its workspace, tab and pane controls.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -39,7 +39,6 @@ pub(crate) struct CoreTerminal {
 impl CoreTerminal {
     pub(crate) fn needs_desktop_placement(&self) -> bool {
         self.labels.get(TUI_OWNER_LABEL).and_then(Value::as_str) == Some("1")
-            && !self.reference.address.contains('/')
             && super::desktop::membership_from_labels(&self.labels).is_none()
     }
 
@@ -82,14 +81,56 @@ struct Foreground {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Catalog {
     pub(crate) terminals: Vec<CoreTerminal>,
-    pub(crate) desktop: Option<Value>,
-    pub(crate) desktop_version: Option<u64>,
+    pub(crate) layouts: Vec<DesktopLayout>,
     pub(crate) observed_at: Instant,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DesktopLayout {
+    pub(crate) machine: Option<String>,
+    pub(crate) version: Option<u64>,
+    pub(crate) value: Option<Value>,
+}
+
 impl Catalog {
-    fn fetch() -> io::Result<Self> {
+    async fn fetch(ensure_running: bool) -> io::Result<Self> {
         let observed_at = Instant::now();
+        let terminals = tokio::task::spawn_blocking(move || {
+            if ensure_running {
+                connection::ensure_running()?;
+            }
+            Self::list_terminals()
+        })
+        .await
+        .map_err(io::Error::other)??;
+        let mut machines = BTreeSet::from([None]);
+        machines.extend(
+            terminals
+                .iter()
+                .filter_map(|terminal| terminal.reference.machine_and_id().0)
+                .map(|machine| Some(machine.to_owned())),
+        );
+        let mut machines = machines.into_iter();
+        let mut fetches = tokio::task::JoinSet::new();
+        for machine in machines.by_ref().take(8) {
+            fetches.spawn_blocking(move || DesktopLayout::fetch(machine));
+        }
+        let mut layouts = Vec::new();
+        while let Some(result) = fetches.join_next().await {
+            layouts.extend(result.ok().flatten());
+            if let Some(machine) = machines.next() {
+                fetches.spawn_blocking(move || DesktopLayout::fetch(machine));
+            }
+        }
+        layouts.sort_by(|a, b| a.machine.cmp(&b.machine));
+        Ok(Self {
+            terminals,
+            layouts,
+            observed_at,
+        })
+    }
+
+    fn list_terminals() -> io::Result<Vec<CoreTerminal>> {
         #[derive(Deserialize)]
         struct TerminalList {
             terminals: Vec<CoreTerminal>,
@@ -99,36 +140,44 @@ impl Catalog {
         if let Ok(caller) = std::env::var("HC_TERMINAL_ID") {
             terminals.retain(|terminal| terminal.reference.address != caller);
         }
-        let mut doc = connection::call("doc.get", json!({"name": "herdr-app"})).ok();
-        let desktop_version = doc.as_ref().and_then(|doc| doc["version"].as_u64());
-        let desktop = doc
-            .as_mut()
-            .and_then(|doc| doc.get_mut("value"))
+        Ok(terminals)
+    }
+}
+
+impl DesktopLayout {
+    fn fetch(machine: Option<String>) -> Option<Self> {
+        let mut params = json!({"name": super::desktop::DOCUMENT});
+        if let Some(machine) = &machine {
+            params["on"] = json!(machine);
+        }
+        // An optional remote layout must not hold up the live terminal catalog.
+        let mut doc =
+            connection::call_with_timeout("doc.get", params, Duration::from_secs(2)).ok()?;
+        let version = doc["version"].as_u64();
+        let value = doc
+            .get_mut("value")
             .filter(|value| !value.is_null())
             .map(Value::take);
-        Ok(Self {
-            terminals,
-            desktop,
-            desktop_version,
-            observed_at,
+        Some(Self {
+            machine,
+            version,
+            value,
         })
     }
 }
 
 static STARTUP: OnceLock<Catalog> = OnceLock::new();
 
-pub(crate) fn prepare() -> io::Result<&'static Catalog> {
+pub(crate) async fn prepare() -> io::Result<&'static Catalog> {
     if let Some(catalog) = STARTUP.get() {
         return Ok(catalog);
     }
-    let catalog = connection::ensure_running()
-        .and_then(|()| Catalog::fetch())
-        .map_err(|err| {
-            io::Error::new(
-                err.kind(),
-                format!("could not connect to Herdr Core: {err}"),
-            )
-        })?;
+    let catalog = Catalog::fetch(true).await.map_err(|err| {
+        io::Error::new(
+            err.kind(),
+            format!("could not connect to Herdr Core: {err}"),
+        )
+    })?;
     Ok(STARTUP.get_or_init(|| catalog))
 }
 
@@ -150,20 +199,16 @@ pub(crate) fn watch(events: tokio::sync::mpsc::Sender<AppEvent>) {
                 _ = events.closed() => break,
                 _ = interval.tick() => {}
             }
-            let update = match tokio::task::spawn_blocking(Catalog::fetch).await {
-                Ok(Ok(catalog)) => {
+            let update = match Catalog::fetch(false).await {
+                Ok(catalog) => {
                     reachable = true;
                     Ok(catalog)
                 }
-                Ok(Err(err)) if reachable => {
+                Err(err) if reachable => {
                     reachable = false;
                     Err(err.to_string())
                 }
-                Ok(Err(_)) => continue,
-                Err(err) => {
-                    tracing::warn!(%err, "Core catalog task failed");
-                    break;
-                }
+                Err(_) => continue,
             };
             if events
                 .send(AppEvent::CoreCatalogUpdated(update))
@@ -212,6 +257,35 @@ pub(crate) fn run(cmd: &CommandBuilder, rows: u16, cols: u16) -> io::Result<Core
         "terminal.run",
         params,
     )?)?)
+}
+
+pub(crate) fn run_remote_shell(
+    machine: &str,
+    cwd: &Path,
+    extra_env: &[(String, String)],
+    rows: u16,
+    cols: u16,
+) -> io::Result<CoreTerminal> {
+    let cwd = cwd.to_str().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Core requires a UTF-8 directory",
+        )
+    })?;
+    let env: HashMap<_, _> = extra_env.iter().map(|(key, value)| (key, value)).collect();
+    let mut terminal: CoreTerminal = serde_json::from_value(connection::call(
+        "terminal.run",
+        json!({
+            "on": machine, "argv": [], "cwd": cwd, "env": env,
+            "keep": true, "no_parent": true, "no_notify": true,
+            "labels": { (TUI_OWNER_LABEL): "1" },
+            "size": {"rows": rows, "cols": cols},
+        }),
+    )?)?;
+    if terminal.reference.machine_and_id().0.is_none() {
+        terminal.reference.address = format!("{machine}/{}", terminal.reference.address);
+    }
+    Ok(terminal)
 }
 
 pub(crate) fn kill(reference: &CoreTerminalRef) -> io::Result<()> {

@@ -206,6 +206,7 @@ impl EndpointCatalog {
                 self.select_local();
                 true
             }
+            super::ClientEndpointId::Classic => true,
             super::ClientEndpointId::Ssh(profile_id) => self.select_ssh(profile_id),
         }
     }
