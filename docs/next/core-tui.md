@@ -48,10 +48,10 @@ and `HC_SOCKET`.
 
 ## Local and remote sessions
 
-- **Core** shows the spaces shared with Herdr Desktop. To add a remote Core,
-  run `hc machine add workbox`. The remote needs `hc`. Existing remote spaces,
-  tabs and terminal splits appear under Core.
-- **Classic** appears when your default local `herdr` server is running.
+- **Local - HC** shows the spaces shared with Herdr Desktop. To add a remote Core,
+  run `hc machine add workbox`. The remote needs `hc`. The local Core relays
+  remote spaces, tabs and terminal splits.
+- **Local - HS** appears when your default local `herdr` server is running.
   Start it with `herdr` if needed.
 - Add a Classic SSH host to the sidebar with
   `herdrc machine add workbox --label Workbox`. The remote needs `herdr`.

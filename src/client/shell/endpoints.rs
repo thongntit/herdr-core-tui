@@ -120,19 +120,25 @@ impl ClientShellState {
         {
             return;
         }
-        self.endpoints.push(ClientShellEndpoint {
-            endpoint_id: ClientEndpointId::Classic,
-            label: "Classic".into(),
-            status: ClientEndpointStatus::Online,
-            snapshot: None,
-            snapshot_generation: None,
-            agent_recency: HashMap::new(),
-            agent_presentation: Default::default(),
-            agent_view_projection: None,
-            pending_agent_view_projection: None,
-            agent_view_projection_supported: false,
-            methods: None,
-        });
+        let index = self
+            .endpoints
+            .partition_point(|endpoint| endpoint.endpoint_id.uses_local_transport());
+        self.endpoints.insert(
+            index,
+            ClientShellEndpoint {
+                endpoint_id: ClientEndpointId::Classic,
+                label: "Local - HS".into(),
+                status: ClientEndpointStatus::Online,
+                snapshot: None,
+                snapshot_generation: None,
+                agent_recency: HashMap::new(),
+                agent_presentation: Default::default(),
+                agent_view_projection: None,
+                pending_agent_view_projection: None,
+                agent_view_projection_supported: false,
+                methods: None,
+            },
+        );
     }
 
     pub(crate) fn select_unavailable_local(&mut self) {
@@ -764,7 +770,7 @@ pub(super) fn local_endpoint() -> ClientShellEndpoint {
     ClientShellEndpoint {
         endpoint_id: ClientEndpointId::Local,
         label: if crate::core::enabled() {
-            "Core"
+            "Local - HC"
         } else {
             "Local"
         }
