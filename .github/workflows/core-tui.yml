@@ -54,6 +54,7 @@ jobs:
         run: |
           cargo test --locked --bin herdr core::
           cargo test --locked --bin herdr classic_companion
+          cargo test --locked --test client_mode classic_companion_keeps_focus
 
       - name: Build
         run: cargo build --release --locked --target "$HERDRC_TARGET"

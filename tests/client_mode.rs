@@ -985,6 +985,144 @@ fn federated_launch_opens_local_directly_while_saved_ssh_is_unavailable() {
 }
 
 #[test]
+fn classic_companion_keeps_focus_after_background_core_updates() {
+    let _lock = test_lock();
+    let base = unique_test_dir();
+    let config_home = base.join("config");
+    let classic_dir = config_home.join(app_dir_name());
+    let core_dir = classic_dir.join("core");
+    fs::create_dir_all(&core_dir).unwrap();
+    let core_api = core_dir.join("herdr.sock");
+    let core_socket = core_dir.join("herdr-client.sock");
+    let classic_api = classic_dir.join("herdr.sock");
+    let classic_socket = classic_dir.join("herdr-client.sock");
+    let runtime_dir = base.join("runtime");
+
+    // Both fixtures use Herdr's real endpoint protocol. The Core endpoint's
+    // presentation and input routing can be exercised without running hc.
+    let core = spawn_server(
+        &base.join("coordinator-config"),
+        &base.join("coordinator-runtime"),
+        &core_api,
+        &core_socket,
+    );
+    let classic = spawn_server(&config_home, &runtime_dir, &classic_api, &classic_socket);
+    for socket in [&core_api, &core_socket, &classic_api, &classic_socket] {
+        wait_for_socket(socket, Duration::from_secs(10));
+    }
+    let create_workspace = |socket, label| {
+        let request = serde_json::json!({
+            "id": label,
+            "method": "workspace.create",
+            "params": {"cwd": base, "focus": true, "label": label},
+        });
+        let response = send_json_request(socket, &request.to_string());
+        assert_eq!(
+            response["result"]["type"], "workspace_created",
+            "{response}"
+        );
+        response
+    };
+    let core_workspace = create_workspace(&core_api, "core-space");
+    let core_workspace_id = core_workspace["result"]["workspace"]["workspace_id"]
+        .as_str()
+        .unwrap();
+    let classic_workspace = create_workspace(&classic_api, "classic-space");
+    let classic_pane = classic_workspace["result"]["root_pane"]["pane_id"]
+        .as_str()
+        .unwrap();
+    send_pane_shell_command(
+        &classic_api,
+        classic_pane,
+        "printf 'CLASSIC_%s\\n' PRESENTED",
+    );
+
+    let client = spawn_client_process_with_args(
+        &config_home,
+        &runtime_dir,
+        &core_api,
+        &["--core", "client"],
+    );
+    let master = client._master.as_ref().unwrap();
+    let output = spawn_pty_drain(master.try_clone_reader().unwrap());
+    let screen = || {
+        let bytes = output.lock().unwrap().bytes.clone();
+        terminal_screen::text(&bytes, 80, 24)
+    };
+    let mut writer = master.take_writer().unwrap();
+    assert!(
+        wait_until(Duration::from_secs(10), Duration::from_millis(25), || {
+            screen().contains("classic-space")
+        }),
+        "Classic workspace must be visible: {}",
+        screen()
+    );
+
+    let before = screen();
+    let core_header = before
+        .lines()
+        .position(|line| line.contains("Core"))
+        .unwrap();
+    let classic_header = before
+        .lines()
+        .position(|line| line.contains("Classic"))
+        .unwrap();
+    assert!(core_header < classic_header, "{before}");
+    let row = before
+        .lines()
+        .position(|line| line.contains("classic-space"))
+        .unwrap()
+        + 1;
+    write!(writer, "\x1b[<0;7;{row}M\x1b[<0;7;{row}m").unwrap();
+    assert!(
+        wait_until(Duration::from_secs(10), Duration::from_millis(25), || {
+            screen().contains("CLASSIC_PRESENTED")
+        }),
+        "clicking Classic must show its pane: {}",
+        screen()
+    );
+
+    for label in ["core-refresh-one", "core-refresh-two"] {
+        let request = serde_json::json!({
+            "id": label,
+            "method": "workspace.rename",
+            "params": {"workspace_id": core_workspace_id, "label": label},
+        });
+        let renamed = send_json_request(&core_api, &request.to_string());
+        assert!(renamed.get("result").is_some(), "{renamed}");
+        assert!(
+            wait_until(Duration::from_secs(10), Duration::from_millis(25), || {
+                screen().contains(label)
+            }),
+            "the Core workspace update must reach the sidebar: {}",
+            screen()
+        );
+    }
+
+    assert!(
+        wait_until(Duration::from_secs(8), Duration::from_millis(100), || {
+            let shown = screen();
+            if shown.contains("CLASSIC_INPUT_AFTER_REFRESH") {
+                return true;
+            }
+            if shown.contains("CLASSIC_PRESENTED") {
+                writer
+                    .write_all(b"printf 'CLASSIC_%s\\n' INPUT_AFTER_REFRESH\r")
+                    .unwrap();
+            }
+            false
+        }),
+        "Classic must keep terminal input after Core refreshes: {}",
+        screen()
+    );
+
+    drop(writer);
+    drop(client);
+    drop(classic);
+    cleanup_spawned_herdr(core, base);
+}
+
+#[test]
 fn federated_client_starts_without_local_and_survives_its_restart() {
     use std::os::unix::fs::PermissionsExt;
 

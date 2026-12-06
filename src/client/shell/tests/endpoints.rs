@@ -103,7 +103,7 @@ fn classic_companion_stays_ahead_of_ssh_when_it_connects_late() {
 
     state.set_endpoint_catalog(&profiles);
     state.ensure_classic_endpoint();
-    assert_eq!(state.endpoint_label(&classic), "Local - HS");
+    assert_eq!(state.endpoint_label(&classic), "Classic");
     assert_eq!(endpoint_order(&state), expected);
 
     state.set_endpoint_catalog(&profiles);

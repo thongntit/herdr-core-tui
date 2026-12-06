@@ -127,7 +127,7 @@ impl ClientShellState {
             index,
             ClientShellEndpoint {
                 endpoint_id: ClientEndpointId::Classic,
-                label: "Local - HS".into(),
+                label: "Classic".into(),
                 status: ClientEndpointStatus::Online,
                 snapshot: None,
                 snapshot_generation: None,
@@ -770,7 +770,7 @@ pub(super) fn local_endpoint() -> ClientShellEndpoint {
     ClientShellEndpoint {
         endpoint_id: ClientEndpointId::Local,
         label: if crate::core::enabled() {
-            "Local - HC"
+            "Core"
         } else {
             "Local"
         }
