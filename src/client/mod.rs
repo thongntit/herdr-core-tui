@@ -1417,10 +1417,10 @@ async fn run_client_loop(
                 target,
                 force,
             } => {
+                if !endpoint_catalog.select_endpoint(&endpoint_id) {
+                    continue;
+                }
                 if endpoint_id != endpoint::ClientEndpointId::Classic {
-                    if !endpoint_catalog.select_endpoint(&endpoint_id) {
-                        continue;
-                    }
                     if let Err(error) = endpoint_catalog.store_selection() {
                         warn!(%error, "failed to persist desired endpoint selection");
                     }
@@ -2199,12 +2199,7 @@ async fn run_client_loop(
                                 continue;
                             }
                         }
-                        let selected_endpoint = endpoint_catalog
-                            .selected_profile
-                            .as_ref()
-                            .map_or(endpoint::ClientEndpointId::Local, |profile_id| {
-                                endpoint::ClientEndpointId::Ssh(profile_id.clone())
-                            });
+                        let selected_endpoint = endpoint_catalog.selected_endpoint();
                         let activation_ready = state.shell.as_ref().is_some_and(|shell| {
                             shell.endpoint_has_snapshot(&selected_endpoint)
                                 && (!write_stream

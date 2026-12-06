@@ -69,7 +69,7 @@ pub(super) fn apply_profiles(
             .iter()
             .any(|profile| &profile.id == selected && profile.enabled)
     }) {
-        catalog.select_local();
+        catalog.selected_profile = None;
     }
     let pixel_mouse_available = state.pixel_mouse_available();
     if let Some(shell) = state.shell.as_mut() {

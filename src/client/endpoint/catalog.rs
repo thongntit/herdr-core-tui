@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
-use super::ProfileId;
+use super::{ClientEndpointId, ProfileId};
 
 const CATALOG_VERSION: u32 = 1;
 const SELECTION_VERSION: u32 = 1;
@@ -77,6 +77,8 @@ pub(crate) struct EndpointCatalog {
     version: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) selected_profile: Option<ProfileId>,
+    #[serde(skip)]
+    classic_selected: bool,
     #[serde(default)]
     pub(crate) ssh: Vec<SavedSshEndpoint>,
 }
@@ -93,6 +95,7 @@ impl Default for EndpointCatalog {
         Self {
             version: CATALOG_VERSION,
             selected_profile: None,
+            classic_selected: false,
             ssh: Vec::new(),
         }
     }
@@ -197,17 +200,34 @@ impl EndpointCatalog {
     }
 
     pub(crate) fn select_local(&mut self) {
+        self.classic_selected = false;
         self.selected_profile = None;
     }
 
-    pub(crate) fn select_endpoint(&mut self, endpoint_id: &super::ClientEndpointId) -> bool {
+    pub(crate) fn selected_endpoint(&self) -> ClientEndpointId {
+        if self.classic_selected {
+            ClientEndpointId::Classic
+        } else {
+            self.selected_profile
+                .as_ref()
+                .map_or(ClientEndpointId::Local, |id| {
+                    ClientEndpointId::Ssh(id.clone())
+                })
+        }
+    }
+
+    pub(crate) fn select_endpoint(&mut self, endpoint_id: &ClientEndpointId) -> bool {
         match endpoint_id {
-            super::ClientEndpointId::Local => {
+            ClientEndpointId::Local => {
                 self.select_local();
                 true
             }
-            super::ClientEndpointId::Classic => true,
-            super::ClientEndpointId::Ssh(profile_id) => self.select_ssh(profile_id),
+            ClientEndpointId::Classic => {
+                // Classic can hold focus for this client without changing its saved session.
+                self.classic_selected = true;
+                true
+            }
+            ClientEndpointId::Ssh(profile_id) => self.select_ssh(profile_id),
         }
     }
 
@@ -219,6 +239,7 @@ impl EndpointCatalog {
         {
             return false;
         }
+        self.classic_selected = false;
         self.selected_profile = Some(id.clone());
         true
     }
@@ -527,6 +548,27 @@ mod tests {
             Some(id)
         );
         std::fs::remove_dir_all(catalog_path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn classic_companion_selection_is_independent_of_saved_ssh_selection() {
+        let mut catalog = EndpointCatalog::default();
+        assert_eq!(catalog.selected_endpoint(), ClientEndpointId::Local);
+
+        let id = catalog.add_ssh("Build", "build", "agents").unwrap();
+        let ssh = ClientEndpointId::Ssh(id.clone());
+        assert!(catalog.select_endpoint(&ssh));
+        assert!(catalog.select_endpoint(&ClientEndpointId::Classic));
+        assert_eq!(catalog.selected_endpoint(), ClientEndpointId::Classic);
+        assert_eq!(catalog.selected_profile, Some(id.clone()));
+
+        assert!(catalog.select_endpoint(&ssh));
+        assert_eq!(catalog.selected_endpoint(), ssh);
+        assert!(catalog.select_endpoint(&ClientEndpointId::Classic));
+        assert!(catalog.remove_ssh(&id));
+        assert_eq!(catalog.selected_endpoint(), ClientEndpointId::Classic);
+        assert!(catalog.select_endpoint(&ClientEndpointId::Local));
+        assert_eq!(catalog.selected_endpoint(), ClientEndpointId::Local);
     }
 
     #[test]
