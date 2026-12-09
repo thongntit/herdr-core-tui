@@ -57,6 +57,12 @@ and `HC_SOCKET`.
   `herdrc machine add workbox --label Workbox`. The remote needs `herdr`.
   Use `herdrc --remote workbox` to open that Classic session directly.
 
+## Sidebar
+
+Open **menu → hide sidebar agents** to give spaces the full sidebar.
+Choose **show sidebar agents** in the same menu to restore the list.
+Herdr remembers this choice for the client.
+
 ## Shared terminals
 
 - Core owns the programs. Detaching with the default `Ctrl+B` then `q`, or

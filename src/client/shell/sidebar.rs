@@ -24,9 +24,37 @@ pub(in crate::client::shell) fn workspace_active_background(
     }
 }
 
+fn workspace_only_area(area: Rect) -> Rect {
+    // Keep the bottom row free for the collapse control.
+    Rect::new(
+        area.x,
+        area.y,
+        area.width.saturating_sub(1),
+        area.height.saturating_sub(1),
+    )
+}
+
+pub(in crate::client::shell) fn expanded_sections(
+    area: Rect,
+    config: &ClientShellConfig,
+    split: f32,
+    hits: &mut ShellHitMap,
+) -> (Rect, Rect) {
+    if config.preferences.sidebar_agents_hidden {
+        hits.sidebar_section_divider = Rect::default();
+        return (workspace_only_area(area), Rect::default());
+    }
+    hits.sidebar_section_divider = crate::ui::sidebar_section_divider_rect(area, split);
+    crate::ui::expanded_sidebar_sections(area, split)
+}
+
 pub(in crate::client::shell) fn collapsed_sidebar_sections(
     area: Rect,
+    agents_hidden: bool,
 ) -> (Rect, Option<u16>, Rect) {
+    if agents_hidden {
+        return (workspace_only_area(area), None, Rect::default());
+    }
     let content = Rect::new(area.x, area.y, area.width.saturating_sub(1), area.height);
     if content.is_empty() {
         return (Rect::default(), None, Rect::default());
@@ -56,7 +84,8 @@ pub(crate) fn render_collapsed_sidebar(
     let selection_background = workspace_selection_background(palette);
     let active_background = workspace_active_background(palette, selected_workspace_id.is_some());
     render_sidebar_background(buffer, area, palette);
-    let (workspace_area, divider_y, detail_area) = collapsed_sidebar_sections(area);
+    let (workspace_area, divider_y, detail_area) =
+        collapsed_sidebar_sections(area, config.preferences.sidebar_agents_hidden);
     for (index, workspace) in snapshot
         .workspaces
         .iter()
@@ -127,7 +156,12 @@ pub(crate) fn render_collapsed_sidebar(
         detail_area.width,
         detail_area.height.saturating_sub(1),
     );
-    for (index, pane_id) in super::ordered_agent_pane_ids(snapshot, config.agent_panel_sort)
+    let pane_ids = if detail_content.is_empty() {
+        Vec::new()
+    } else {
+        super::ordered_agent_pane_ids(snapshot, config.agent_panel_sort)
+    };
+    for (index, pane_id) in pane_ids
         .into_iter()
         .take(detail_content.height as usize)
         .enumerate()
@@ -212,9 +246,7 @@ pub(crate) fn render_sidebar(
         Rect::new(area.right().saturating_sub(1), area.y, 1, area.height)
     };
     let (workspace_area, detail_area) =
-        crate::ui::expanded_sidebar_sections(area, state.sidebar_section_split);
-    hits.sidebar_section_divider =
-        crate::ui::sidebar_section_divider_rect(area, state.sidebar_section_split);
+        expanded_sections(area, config, state.sidebar_section_split, hits);
     put_text(
         buffer,
         workspace_area.x,

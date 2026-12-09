@@ -4,6 +4,7 @@ use super::*;
 pub(super) enum ClientGlobalMenuAction {
     Binding(crate::input::KeybindAction),
     WhatsNew,
+    ToggleSidebarAgents,
 }
 
 pub(super) fn global_menu_attention(snapshot: &ClientShellSnapshot) -> bool {
@@ -21,6 +22,7 @@ pub(super) fn global_menu_item_has_badge(
 
 pub(super) fn global_menu_items(
     snapshot: &ClientShellSnapshot,
+    sidebar_agents_hidden: Option<bool>,
 ) -> Vec<(&'static str, ClientGlobalMenuAction)> {
     let mut items = vec![
         (
@@ -46,6 +48,16 @@ pub(super) fn global_menu_items(
             ClientGlobalMenuAction::WhatsNew,
         ));
     }
+    if let Some(hidden) = sidebar_agents_hidden {
+        items.push((
+            if hidden {
+                "show sidebar agents"
+            } else {
+                "hide sidebar agents"
+            },
+            ClientGlobalMenuAction::ToggleSidebarAgents,
+        ));
+    }
     items.push((
         "detach",
         ClientGlobalMenuAction::Binding(crate::input::KeybindAction::Detach),
@@ -68,7 +80,12 @@ impl ClientShellState {
         let item_count = self
             .snapshot
             .as_deref()
-            .map(global_menu_items)
+            .map(|snapshot| {
+                global_menu_items(
+                    snapshot,
+                    Some(self.config.preferences.sidebar_agents_hidden),
+                )
+            })
             .map_or(0, |items| items.len());
         let Some(ClientShellOverlay::GlobalMenu(menu)) = self.overlay.as_mut() else {
             return;
@@ -82,8 +99,10 @@ impl ClientShellState {
         index: usize,
         outcome: &mut ClientShellInput,
     ) {
+        let sidebar_agents_hidden =
+            (!self.mobile_layout_active()).then_some(self.config.preferences.sidebar_agents_hidden);
         let Some(action) = self.snapshot.as_deref().and_then(|snapshot| {
-            global_menu_items(snapshot)
+            global_menu_items(snapshot, sidebar_agents_hidden)
                 .get(index)
                 .map(|(_, action)| *action)
         }) else {
@@ -104,6 +123,11 @@ impl ClientShellState {
                 self.record_binding(crate::input::KeybindMatch::Action(binding), outcome)
             }
             ClientGlobalMenuAction::WhatsNew => self.open_release_notes(),
+            ClientGlobalMenuAction::ToggleSidebarAgents => {
+                self.config.preferences.sidebar_agents_hidden =
+                    !self.config.preferences.sidebar_agents_hidden;
+                self.persist_chrome_preferences(outcome);
+            }
         }
         outcome.repaint = true;
     }

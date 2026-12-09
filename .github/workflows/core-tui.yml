@@ -54,6 +54,7 @@ jobs:
         run: |
           cargo test --locked --bin herdr core::
           cargo test --locked --bin herdr classic_companion
+          cargo test --locked --bin herdr sidebar_agents_toggle
           cargo test --locked --test client_mode classic_companion_keeps_focus
 
       - name: Build

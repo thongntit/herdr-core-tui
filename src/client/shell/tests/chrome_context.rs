@@ -420,11 +420,108 @@ fn global_menu_opens_from_sidebar_and_routes_client_actions() {
     assert!(matches!(state.overlay, Some(ClientShellOverlay::Help(_))));
 
     state.overlay = Some(ClientShellOverlay::GlobalMenu(ClientGlobalMenuOverlay {
-        highlighted: 3,
+        highlighted: 4,
     }));
     let detach = state.handle_input_bytes(b"\r");
     assert!(detach.detach);
     assert!(state.overlay.is_none());
+}
+
+#[test]
+fn sidebar_agents_toggle_gives_workspaces_space_and_restores_preference() {
+    for federated in [false, true] {
+        let path = std::env::temp_dir().join(format!(
+            "herdr-sidebar-agents-{}-{federated}.json",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let config = || {
+            ClientShellConfig::from_config(&Config::default()).with_preferences_path(path.clone())
+        };
+        let mut view = snapshot();
+        view.agents.push(ClientShellAgent {
+            pane_id: "pane_1".into(),
+            workspace_id: "ws_1".into(),
+            tab_id: "tab_1".into(),
+            name: Some("visible-agent".into()),
+            display_agent: None,
+            agent: Some("pi".into()),
+            title: None,
+            terminal_title: None,
+            terminal_title_stripped: None,
+            agent_status: AgentStatus::Working,
+            state_change_seq: 1,
+            state_labels: Vec::new(),
+            tokens: Vec::new(),
+            focused: true,
+        });
+        let setup = |state: &mut ClientShellState| {
+            state.set_snapshot(Box::new(view.clone()));
+            state.set_pane_surface(surface());
+            if federated {
+                state.ensure_classic_endpoint();
+            }
+        };
+        let click = |state: &mut ClientShellState, rect: Rect| {
+            state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: rect.x,
+                row: rect.y,
+                modifiers: KeyModifiers::empty(),
+            })])
+        };
+        let toggle = |state: &mut ClientShellState, label: &str| {
+            assert!(click(state, state.hits.global_launcher).repaint);
+            let menu = state.compose(106, 30).expect("menu");
+            let row = frame_rows(&menu)
+                .iter()
+                .position(|row| row.contains(label))
+                .expect("menu action") as u16;
+            let item = state
+                .hits
+                .global_menu_rows
+                .iter()
+                .find(|(rect, _)| rect.y == row)
+                .unwrap()
+                .0;
+            let result = click(state, item);
+            assert!(result.repaint);
+            assert!(result.actions.is_empty());
+        };
+
+        let mut state = ClientShellState::new(config());
+        setup(&mut state);
+        state.compose(106, 30).expect("sidebar");
+        let original_height = state.hits.workspace_body.height;
+        assert!(!state.hits.agent_body.is_empty());
+
+        toggle(&mut state, "hide sidebar agents");
+        let hidden = state.compose(106, 30).expect("workspaces only");
+        assert!(state.hits.workspace_body.height > original_height);
+        assert!(state.hits.sidebar_section_divider.is_empty());
+        assert!(state.hits.agent_body.is_empty());
+        assert!(!frame_rows(&hidden)
+            .iter()
+            .any(|row| row.contains(" agents")));
+        assert_eq!(state.hits.workspaces[0].workspace_id, "ws_1");
+
+        let mut restored = ClientShellState::new(config());
+        setup(&mut restored);
+        restored.compose(106, 30).expect("restored sidebar");
+        assert!(restored.hits.agent_body.is_empty());
+        restored.sidebar_collapsed = true;
+        restored.compose(106, 30).expect("compact workspace rail");
+        assert!(restored.hits.agents.is_empty());
+        assert!(restored.hits.endpoint_agents.is_empty());
+        restored.sidebar_collapsed = false;
+        restored.compose(106, 30).expect("expanded sidebar");
+
+        toggle(&mut restored, "show sidebar agents");
+        restored.compose(106, 30).expect("agents visible again");
+        assert_eq!(restored.hits.workspace_body.height, original_height);
+        assert!(!restored.hits.agent_body.is_empty());
+        std::fs::remove_file(path).unwrap();
+    }
 }
 
 #[test]
