@@ -611,11 +611,17 @@ fn main() -> io::Result<()> {
         }
     }
 
+    let name = if core::enabled() {
+        core::BINARY_NAME
+    } else {
+        "herdr"
+    };
+
     if args.iter().any(|a| a == "--help" || a == "-h") {
         platform::begin_cli_output();
-        println!("herdr — terminal workspace manager for AI coding agents");
+        println!("{name} — terminal workspace manager for AI coding agents");
         println!();
-        println!("Usage: herdr [options]");
+        println!("Usage: {name} [options]");
         println!("       herdr --core [options]  Use Herdr Core's live terminals");
         println!("       herdr --session <name> [options]");
         println!("       herdr --machine <label-or-id> <command>");
@@ -733,11 +739,6 @@ fn main() -> io::Result<()> {
 
     if args.iter().any(|a| a == "--version" || a == "-V") {
         platform::begin_cli_output();
-        let name = if core::enabled() {
-            core::BINARY_NAME
-        } else {
-            "herdr"
-        };
         println!("{name} {}", crate::build_info::version());
         return Ok(());
     }

@@ -11,17 +11,26 @@ You can also build from source on Linux.
 Use the Core that Herdr Desktop already runs or install `hc` separately.
 [Herdr Core](https://herdr.dev/core/)
 
-Download the archive and its checksum from the latest release.
+Install with Homebrew on Apple Silicon.
+
+```sh
+brew install thongntit/tap/hc-tui
+hc-tui
+```
+
+The transition release also provides the previous `herdrc` command as an alias.
+For a manual installation, download the archive and its checksum.
 [GitHub Releases](https://github.com/thongntit/herdr-core-tui/releases/latest)
 
 ```sh
-curl -fLO https://github.com/thongntit/herdr-core-tui/releases/latest/download/herdrc-macos-arm64.tar.gz &&
-curl -fLO https://github.com/thongntit/herdr-core-tui/releases/latest/download/herdrc-macos-arm64.tar.gz.sha256 &&
-shasum -a 256 -c herdrc-macos-arm64.tar.gz.sha256 &&
-tar -xzf herdrc-macos-arm64.tar.gz &&
+curl -fLO https://github.com/thongntit/herdr-core-tui/releases/latest/download/hc-tui-macos-arm64.tar.gz &&
+curl -fLO https://github.com/thongntit/herdr-core-tui/releases/latest/download/hc-tui-macos-arm64.tar.gz.sha256 &&
+shasum -a 256 -c hc-tui-macos-arm64.tar.gz.sha256 &&
+tar -xzf hc-tui-macos-arm64.tar.gz &&
 install -d ~/.local/bin &&
-install -m 755 herdrc ~/.local/bin/herdrc &&
-~/.local/bin/herdrc
+install -m 755 hc-tui ~/.local/bin/hc-tui &&
+ln -sfn hc-tui ~/.local/bin/herdrc &&
+~/.local/bin/hc-tui
 ```
 
 ## Build from source
@@ -38,8 +47,8 @@ To launch it by name, install the same binary under a separate filename.
 
 ```sh
 install -d ~/.local/bin
-install -m 755 target/release/herdr ~/.local/bin/herdrc
-herdrc
+install -m 755 target/release/herdr ~/.local/bin/hc-tui
+hc-tui
 ```
 
 The port uses the normal Herdr TUI `config.toml`, including custom keys and
@@ -54,8 +63,8 @@ and `HC_SOCKET`.
 - **Classic** appears when your default local `herdr` server is running.
   Start it with `herdr` if needed.
 - Add a Classic SSH host to the sidebar with
-  `herdrc machine add workbox --label Workbox`. The remote needs `herdr`.
-  Use `herdrc --remote workbox` to open that Classic session directly.
+  `hc-tui machine add workbox --label Workbox`. The remote needs `herdr`.
+  Use `hc-tui --remote workbox` to open that Classic session directly.
 
 ## Sidebar
 
@@ -66,7 +75,7 @@ Herdr remembers this choice for the client.
 ## Shared terminals
 
 - Core owns the programs. Detaching with the default `Ctrl+B` then `q`, or
-  running `herdrc server stop`, leaves the programs available in Core
+  running `hc-tui server stop`, leaves the programs available in Core
   and Desktop. Closing a pane, tab or workspace ends the corresponding Core
   programs, just as closing them from Desktop does.
 - The TUI imports Desktop spaces, tabs and terminal splits. Terminals created

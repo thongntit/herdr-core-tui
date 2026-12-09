@@ -1,4 +1,4 @@
-name: herdrc for Apple Silicon
+name: hc-tui for Apple Silicon
 
 on:
   push:
@@ -19,8 +19,8 @@ env:
   RUST_TOOLCHAIN_VERSION: 1.96.1
   LIBGHOSTTY_VT_OPTIMIZE: ReleaseFast
   LIBGHOSTTY_VT_SIMD: "true"
-  HERDRC_TARGET: aarch64-apple-darwin
-  HERDRC_ARCHIVE: herdrc-macos-arm64.tar.gz
+  HC_TUI_TARGET: aarch64-apple-darwin
+  HC_TUI_ARCHIVE: hc-tui-macos-arm64.tar.gz
 
 jobs:
   macos:
@@ -37,7 +37,7 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN_VERSION }}
           components: rustfmt
-          targets: ${{ env.HERDRC_TARGET }}
+          targets: ${{ env.HC_TUI_TARGET }}
 
       - name: Install Zig
         uses: vercel-labs/setup-zig@83c1594f26b86da8a9a8ddd9b5ee5f3af0f96943 # v1.0.2
@@ -58,7 +58,7 @@ jobs:
           cargo test --locked --test client_mode classic_companion_keeps_focus
 
       - name: Build
-        run: cargo build --release --locked --target "$HERDRC_TARGET"
+        run: cargo build --release --locked --target "$HC_TUI_TARGET"
 
       - name: Package archive and checksum
         shell: bash
@@ -66,26 +66,30 @@ jobs:
           set -euo pipefail
           stage="$RUNNER_TEMP/core-tui-package"
           mkdir -p "$stage"
-          install -m 755 "target/$HERDRC_TARGET/release/herdr" "$stage/herdrc"
+          install -m 755 "target/$HC_TUI_TARGET/release/herdr" "$stage/hc-tui"
+          ln -s hc-tui "$stage/herdrc"
           install -m 644 LICENSE "$stage/LICENSE"
-          test "$(lipo -archs "$stage/herdrc")" = arm64
-          version_output=$("$stage/herdrc" --version 2>&1)
+          test "$(lipo -archs "$stage/hc-tui")" = arm64
+          version_output=$("$stage/hc-tui" --version)
           printf '%s\n' "$version_output"
           case "$version_output" in
-            "herdrc "*) ;;
+            "hc-tui "*) ;;
             *) echo "unexpected executable version output: $version_output" >&2; exit 1 ;;
           esac
-          (cd "$stage" && shasum -a 256 herdrc LICENSE > SHA256SUMS)
-          tar -czf "$HERDRC_ARCHIVE" -C "$stage" herdrc LICENSE SHA256SUMS
-          shasum -a 256 "$HERDRC_ARCHIVE" > "$HERDRC_ARCHIVE.sha256"
+          test "$("$stage/herdrc" --version)" = "$version_output"
+          help_output=$("$stage/hc-tui" --help)
+          [[ "$help_output" == *"Usage: hc-tui [options]"* ]]
+          (cd "$stage" && shasum -a 256 hc-tui LICENSE > SHA256SUMS)
+          tar -czf "$HC_TUI_ARCHIVE" -C "$stage" hc-tui herdrc LICENSE SHA256SUMS
+          shasum -a 256 "$HC_TUI_ARCHIVE" > "$HC_TUI_ARCHIVE.sha256"
 
       - name: Upload release files
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: herdrc-macos-arm64
+          name: hc-tui-macos-arm64
           path: |
-            ${{ env.HERDRC_ARCHIVE }}
-            ${{ env.HERDRC_ARCHIVE }}.sha256
+            ${{ env.HC_TUI_ARCHIVE }}
+            ${{ env.HC_TUI_ARCHIVE }}.sha256
           if-no-files-found: error
           retention-days: 7
 
@@ -100,7 +104,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: herdrc-macos-arm64
+          name: hc-tui-macos-arm64
 
       - name: Publish this commit's release
         shell: bash
@@ -114,20 +118,20 @@ jobs:
             exit 0
           fi
 
-          sha256sum -c "$HERDRC_ARCHIVE.sha256"
-          tag="herdrc-${GITHUB_SHA:0:12}"
+          sha256sum -c "$HC_TUI_ARCHIVE.sha256"
+          tag="hc-tui-${GITHUB_SHA:0:12}"
           if draft=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' 2>/dev/null); then
             if [ "$draft" = true ]; then
-              gh release upload "$tag" "$HERDRC_ARCHIVE" "$HERDRC_ARCHIVE.sha256" \
+              gh release upload "$tag" "$HC_TUI_ARCHIVE" "$HC_TUI_ARCHIVE.sha256" \
                 --repo "$GITHUB_REPOSITORY" --clobber
               gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest
             fi
             exit 0
           fi
 
-          notes="$RUNNER_TEMP/herdrc-release-notes.md"
-          printf 'Build for Apple Silicon Macs.\n\nSource commit `%s`.\n\n[Install instructions](%s/%s/blob/%s/docs/next/core-tui.md)\n' \
+          notes="$RUNNER_TEMP/hc-tui-release-notes.md"
+          printf '`hc-tui` is the new command for Herdr Core TUI. This Apple Silicon build includes the `herdrc` alias.\n\nSource commit `%s`.\n\n[Install instructions](%s/%s/blob/%s/docs/next/core-tui.md)\n' \
             "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_SHA" > "$notes"
-          gh release create "$tag" "$HERDRC_ARCHIVE" "$HERDRC_ARCHIVE.sha256" \
+          gh release create "$tag" "$HC_TUI_ARCHIVE" "$HC_TUI_ARCHIVE.sha256" \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
-            --title "herdrc for Apple Silicon (${GITHUB_SHA:0:12})" --notes-file "$notes"
+            --title "hc-tui for Apple Silicon (${GITHUB_SHA:0:12})" --notes-file "$notes"

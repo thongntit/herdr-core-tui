@@ -1,6 +1,6 @@
 # Herdr Core TUI
 
-`herdrc` runs Herdr TUI 0.9.5 backed by Herdr Core (`hc`). The TUI and Herdr Desktop can
+`hc-tui` runs Herdr TUI 0.9.5 backed by Herdr Core (`hc`). The TUI and Herdr Desktop can
 attach to the same running terminals.
 
 [Install or build from source](../docs/next/core-tui.md) · [Download the latest macOS Apple Silicon release](https://github.com/thongntit/herdr-core-tui/releases/latest)
