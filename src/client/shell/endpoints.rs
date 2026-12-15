@@ -25,6 +25,7 @@ pub(crate) struct ClientShellEndpoint {
 }
 
 pub(super) struct MachineHit {
+    pub(super) core_machine: Option<String>,
     pub(super) rect: Rect,
     pub(super) status_badge: Rect,
     pub(super) collapse_toggle: Rect,
@@ -127,7 +128,7 @@ impl ClientShellState {
             index,
             ClientShellEndpoint {
                 endpoint_id: ClientEndpointId::Classic,
-                label: "Classic".into(),
+                label: "Local (Classic)".into(),
                 status: ClientEndpointStatus::Online,
                 snapshot: None,
                 snapshot_generation: None,
@@ -769,12 +770,7 @@ pub(super) fn endpoint_status_presentation(
 pub(super) fn local_endpoint() -> ClientShellEndpoint {
     ClientShellEndpoint {
         endpoint_id: ClientEndpointId::Local,
-        label: if crate::core::enabled() {
-            "Core"
-        } else {
-            "Local"
-        }
-        .into(),
+        label: "Local".into(),
         status: ClientEndpointStatus::Online,
         snapshot: None,
         snapshot_generation: None,

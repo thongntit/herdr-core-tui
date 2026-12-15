@@ -1061,11 +1061,11 @@ fn classic_companion_keeps_focus_after_background_core_updates() {
     let before = screen();
     let core_header = before
         .lines()
-        .position(|line| line.contains("Core"))
+        .position(|line| line.split('│').next().unwrap_or_default().trim() == "▾ Local")
         .unwrap();
     let classic_header = before
         .lines()
-        .position(|line| line.contains("Classic"))
+        .position(|line| line.trim_start().starts_with("▾ Local (Classic)"))
         .unwrap();
     assert!(core_header < classic_header, "{before}");
     let row = before

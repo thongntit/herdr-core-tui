@@ -107,10 +107,39 @@ pub struct EndpointServerWelcome {
 }
 
 pub fn snapshot_message(snapshot: &ClientShellSnapshot) -> serde_json::Result<ServerMessage> {
+    #[derive(Serialize)]
+    struct JsonSnapshot<'a> {
+        #[serde(skip_serializing_if = "slice_is_empty")]
+        core_machines: &'a [crate::core::CoreMachine],
+        #[serde(flatten)]
+        snapshot: &'a ClientShellSnapshot,
+    }
+    fn slice_is_empty<T>(slice: &[T]) -> bool {
+        slice.is_empty()
+    }
     Ok(ServerMessage::EndpointControl {
         kind: ENDPOINT_SNAPSHOT_KIND.into(),
-        data: serde_json::to_string(snapshot)?,
+        data: serde_json::to_string(&JsonSnapshot {
+            core_machines: &snapshot.core_machines,
+            snapshot,
+        })?,
     })
+}
+
+pub(crate) fn decode_snapshot(data: &str) -> serde_json::Result<ClientShellSnapshot> {
+    #[derive(Deserialize)]
+    struct JsonSnapshot {
+        #[serde(default)]
+        core_machines: Vec<crate::core::CoreMachine>,
+        #[serde(flatten)]
+        snapshot: ClientShellSnapshot,
+    }
+    let JsonSnapshot {
+        mut snapshot,
+        core_machines,
+    } = serde_json::from_str(data)?;
+    snapshot.core_machines = core_machines;
+    Ok(snapshot)
 }
 
 pub fn agent_completions_message(
@@ -224,6 +253,7 @@ mod tests {
 
     fn snapshot() -> ClientShellSnapshot {
         ClientShellSnapshot {
+            core_machines: Vec::new(),
             boot_id: "boot".into(),
             revision: 1,
             config_diagnostic: None,

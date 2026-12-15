@@ -57,19 +57,24 @@ and `HC_SOCKET`.
 
 ## Local and remote sessions
 
-- **Core** shows the spaces shared with Herdr Desktop. To add a remote Core,
-  run `hc machine add workbox`. The remote needs `hc`. The local Core relays
-  remote spaces, tabs and terminal splits.
-- **Classic** appears when your default local `herdr` server is running.
+- **Local** shows the local Core spaces shared with Herdr Desktop.
+- **Local (Classic)** appears when your default local `herdr` server is running.
   Start it with `herdr` if needed.
+- Run `hc machine add workbox` to add a remote running `hc`. It appears as
+  **Core · workbox** even when offline or empty. Click its name to focus its
+  first workspace, or use the arrow to collapse the group. To start a shell
+  on an empty machine, run `hc run --on workbox --bg`.
+- `hc-tui machine list` and `hc-tui machine status` include Core and Classic
+  SSH machines. If both use the same name, use
+  `hc-tui machine status core:workbox` to select the Core machine.
 - Add a Classic SSH host to the sidebar with
   `hc-tui machine add workbox --label Workbox`. The remote needs `herdr`.
   Use `hc-tui --remote workbox` to open that Classic session directly.
 
 ## Sidebar
 
-Open **menu → hide sidebar agents** to give spaces the full sidebar.
-Choose **show sidebar agents** in the same menu to restore the list.
+Open **menu → hide agents section** to give spaces the full sidebar.
+Choose **show agents section** in the same menu to restore the list.
 Herdr remembers this choice for the client.
 
 ## Shared terminals

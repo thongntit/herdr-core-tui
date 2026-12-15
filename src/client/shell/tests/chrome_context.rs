@@ -495,7 +495,7 @@ fn sidebar_agents_toggle_gives_workspaces_space_and_restores_preference() {
         let original_height = state.hits.workspace_body.height;
         assert!(!state.hits.agent_body.is_empty());
 
-        toggle(&mut state, "hide sidebar agents");
+        toggle(&mut state, "hide agents section");
         let hidden = state.compose(106, 30).expect("workspaces only");
         assert!(state.hits.workspace_body.height > original_height);
         assert!(state.hits.sidebar_section_divider.is_empty());
@@ -516,7 +516,7 @@ fn sidebar_agents_toggle_gives_workspaces_space_and_restores_preference() {
         restored.sidebar_collapsed = false;
         restored.compose(106, 30).expect("expanded sidebar");
 
-        toggle(&mut restored, "show sidebar agents");
+        toggle(&mut restored, "show agents section");
         restored.compose(106, 30).expect("agents visible again");
         assert_eq!(restored.hits.workspace_body.height, original_height);
         assert!(!restored.hits.agent_body.is_empty());

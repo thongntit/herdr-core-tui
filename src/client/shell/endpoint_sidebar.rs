@@ -12,6 +12,134 @@ fn collapsed_groups_for_endpoint<'a>(
     }
 }
 
+enum Row {
+    Endpoint(usize),
+    CoreMachine(usize, usize),
+    Workspace {
+        endpoint: usize,
+        entry: WorkspaceEntry,
+    },
+}
+
+// Keep all Core workspaces on the coordinator's transport. A Core profile
+// is not an SSH endpoint, even when both have the same display name.
+pub(super) fn group_core_workspaces(
+    snapshot: &ClientShellSnapshot,
+    entries: Vec<WorkspaceEntry>,
+) -> Vec<Vec<WorkspaceEntry>> {
+    let mut groups = vec![Vec::new(); snapshot.core_machines.len() + 1];
+    let mut owners = HashMap::new();
+    for (idx, machine) in snapshot.core_machines.iter().enumerate() {
+        for id in &machine.workspace_ids {
+            owners.insert(id, idx + 1);
+        }
+    }
+    for entry in entries {
+        let id = &snapshot.workspaces[entry.index].workspace_id;
+        groups[owners.get(id).copied().unwrap_or(0)].push(entry);
+    }
+    groups
+}
+
+fn machine_rows(state: &ShellRenderState<'_>, compact: bool) -> Vec<Row> {
+    let empty = HashSet::new();
+    let mut rows = Vec::new();
+    for (index, endpoint) in state.endpoints.iter().enumerate() {
+        rows.push(Row::Endpoint(index));
+        let Some(snapshot) = endpoint.snapshot.as_deref() else {
+            continue;
+        };
+        let collapsed = state.collapsed_endpoints.contains(&endpoint.endpoint_id);
+        let has_machines = endpoint.endpoint_id.is_local() && !snapshot.core_machines.is_empty();
+        if collapsed && !has_machines {
+            continue;
+        }
+        let entries = if compact {
+            (0..snapshot.workspaces.len())
+                .map(|index| WorkspaceEntry {
+                    index,
+                    indented: false,
+                    last_child: false,
+                })
+                .collect()
+        } else {
+            let groups =
+                collapsed_groups_for_endpoint(state, &endpoint.endpoint_id).unwrap_or(&empty);
+            super::sidebar::workspace_entries(snapshot, groups)
+        };
+        let workspace = |entry| Row::Workspace {
+            endpoint: index,
+            entry,
+        };
+        if !has_machines {
+            rows.extend(entries.into_iter().map(workspace));
+            continue;
+        }
+        let mut grouped = group_core_workspaces(snapshot, entries).into_iter();
+        let local = grouped.next().unwrap_or_default();
+        if !collapsed {
+            rows.extend(local.into_iter().map(workspace));
+        }
+        for (machine, group) in grouped.enumerate() {
+            rows.push(Row::CoreMachine(index, machine));
+            if !state
+                .collapsed_core_machines
+                .contains(&snapshot.core_machines[machine].name)
+            {
+                rows.extend(group.into_iter().map(workspace));
+            }
+        }
+    }
+    rows
+}
+
+fn render_core_machine(
+    buffer: &mut Buffer,
+    rect: Rect,
+    machine: &crate::core::CoreMachine,
+    collapsed: bool,
+    compact: bool,
+    palette: &Palette,
+    hits: &mut ShellHitMap,
+) {
+    let marker = if collapsed { "▸" } else { "▾" };
+    let (glyph, status, color) = match machine.state.as_str() {
+        "connected" => ("●", "", palette.green),
+        "connecting" => ("◐", "connecting", palette.yellow),
+        "needs_login" => ("!", "login", palette.red),
+        "unreachable" => ("!", "offline", palette.red),
+        _ => ("?", "unknown", palette.overlay0),
+    };
+    let label = if compact {
+        format!("{marker}{}", machine.name)
+    } else {
+        format!(" {marker} Core · {}", machine.name)
+    };
+    let badge = if compact || status.is_empty() || rect.width < 21 {
+        glyph.to_owned()
+    } else {
+        format!("{glyph} {status}")
+    };
+    put_text(
+        buffer,
+        rect.x,
+        rect.y,
+        rect.width.saturating_sub(display_width(&badge)),
+        &label,
+        Style::default()
+            .fg(palette.text)
+            .add_modifier(Modifier::BOLD),
+    );
+    put_right_text(buffer, rect, rect.y, &badge, Style::default().fg(color));
+    hits.machines.push(MachineHit {
+        core_machine: Some(machine.name.clone()),
+        rect,
+        status_badge: Rect::default(),
+        collapse_toggle: Rect::new(rect.x + u16::from(!compact), rect.y, 1, 1),
+        endpoint_id: ClientEndpointId::Local,
+    });
+}
+
 pub(super) fn render_collapsed(
     buffer: &mut Buffer,
     area: Rect,
@@ -23,30 +151,26 @@ pub(super) fn render_collapsed(
     super::render::render_sidebar_background(buffer, area, palette);
     let (workspace_area, divider_y, detail_area) =
         super::sidebar::collapsed_sidebar_sections(area, config.preferences.sidebar_agents_hidden);
-    let mut total_rows = 0usize;
-    let mut selected_row = None;
-    let reveal = std::mem::take(state.reveal_navigation_workspace);
-    for endpoint in state.endpoints {
-        total_rows += 1;
-        if state.collapsed_endpoints.contains(&endpoint.endpoint_id) {
-            continue;
-        }
-        if let Some(snapshot) = endpoint.snapshot.as_deref() {
-            if reveal {
-                if let Some(target) = state
-                    .selected_workspace_id
-                    .filter(|target| target.endpoint_id == endpoint.endpoint_id)
-                {
-                    selected_row = snapshot
-                        .workspaces
-                        .iter()
-                        .position(|workspace| workspace.workspace_id == target.workspace_id)
-                        .map(|index| total_rows + index);
-                }
-            }
-            total_rows += snapshot.workspaces.len();
-        }
-    }
+    let rows = machine_rows(state, true);
+    let total_rows = rows.len();
+    let selected_row = if std::mem::take(state.reveal_navigation_workspace) {
+        rows.iter().position(|row| {
+            let Row::Workspace { endpoint, entry } = row else {
+                return false;
+            };
+            let endpoint = &state.endpoints[*endpoint];
+            endpoint.snapshot.as_ref().is_some_and(|snapshot| {
+                state.selected_workspace_id.is_some_and(|target| {
+                    target.matches(
+                        &endpoint.endpoint_id,
+                        &snapshot.workspaces[entry.index].workspace_id,
+                    )
+                })
+            })
+        })
+    } else {
+        None
+    };
     let height = usize::from(workspace_area.height);
     let max_scroll = total_rows.saturating_sub(height);
     *state.workspace_scroll = (*state.workspace_scroll).min(max_scroll);
@@ -58,18 +182,19 @@ pub(super) fn render_collapsed(
         }
     }
     hits.workspace_max_scroll = max_scroll;
-    let mut skip = *state.workspace_scroll;
     let mut y = workspace_area.y;
-    for (index, endpoint) in state.endpoints.iter().enumerate() {
+    for row in rows.into_iter().skip(*state.workspace_scroll) {
         if y >= workspace_area.bottom() {
             break;
         }
         let rect = Rect::new(workspace_area.x, y, workspace_area.width, 1);
+        let index = match row {
+            Row::Endpoint(i) | Row::CoreMachine(i, _) | Row::Workspace { endpoint: i, .. } => i,
+        };
+        let endpoint = &state.endpoints[index];
         let active = &endpoint.endpoint_id == state.active_endpoint_id;
-        let collapsed = state.collapsed_endpoints.contains(&endpoint.endpoint_id);
-        if skip > 0 {
-            skip -= 1;
-        } else {
+        if let Row::Endpoint(_) = row {
+            let collapsed = state.collapsed_endpoints.contains(&endpoint.endpoint_id);
             if active && collapsed {
                 buffer.set_style(rect, Style::default().bg(palette.active_row_bg));
             }
@@ -109,28 +234,32 @@ pub(super) fn render_collapsed(
                 );
             }
             hits.machines.push(MachineHit {
+                core_machine: None,
                 rect,
                 status_badge,
                 collapse_toggle: Rect::new(rect.x, rect.y, u16::from(rect.width > 1), 1),
                 endpoint_id: endpoint.endpoint_id.clone(),
             });
             y = y.saturating_add(1);
-        }
-        if collapsed {
             continue;
         }
         let Some(snapshot) = endpoint.snapshot.as_deref() else {
             continue;
         };
-        for workspace in &snapshot.workspaces {
-            if skip > 0 {
-                skip -= 1;
-                continue;
-            }
-            if y >= workspace_area.bottom() {
-                break;
-            }
-            let rect = Rect::new(workspace_area.x, y, workspace_area.width, 1);
+        if let Row::CoreMachine(_, idx) = row {
+            let machine = &snapshot.core_machines[idx];
+            render_core_machine(
+                buffer,
+                rect,
+                machine,
+                state.collapsed_core_machines.contains(&machine.name),
+                true,
+                palette,
+                hits,
+            );
+            y = y.saturating_add(1);
+        } else if let Row::Workspace { entry, .. } = row {
+            let workspace = &snapshot.workspaces[entry.index];
             let focused = active && workspace.focused;
             let selected = state.selected_workspace_id.is_some_and(|target| {
                 target.matches(&endpoint.endpoint_id, &workspace.workspace_id)
@@ -265,32 +394,7 @@ pub(super) fn render_expanded(
 
     let empty_collapsed_groups = HashSet::new();
 
-    enum Row {
-        Endpoint(usize),
-        Workspace {
-            endpoint: usize,
-            entry: WorkspaceEntry,
-        },
-    }
-    let mut rows = Vec::new();
-    for (endpoint_index, endpoint) in state.endpoints.iter().enumerate() {
-        rows.push(Row::Endpoint(endpoint_index));
-        if state.collapsed_endpoints.contains(&endpoint.endpoint_id) {
-            continue;
-        }
-        if let Some(snapshot) = endpoint.snapshot.as_deref() {
-            let collapsed_groups = collapsed_groups_for_endpoint(state, &endpoint.endpoint_id)
-                .unwrap_or(&empty_collapsed_groups);
-            rows.extend(
-                super::sidebar::workspace_entries(snapshot, collapsed_groups)
-                    .into_iter()
-                    .map(|entry| Row::Workspace {
-                        endpoint: endpoint_index,
-                        entry,
-                    }),
-            );
-        }
-    }
+    let rows = machine_rows(state, false);
     let body = Rect::new(
         workspace_area.x,
         workspace_area.y.saturating_add(WORKSPACE_HEADER_ROWS),
@@ -303,7 +407,7 @@ pub(super) fn render_expanded(
     let row_heights = rows
         .iter()
         .map(|row| match row {
-            Row::Endpoint(_) => 1,
+            Row::Endpoint(_) | Row::CoreMachine(..) => 1,
             Row::Workspace { endpoint, entry } => {
                 let endpoint = &state.endpoints[*endpoint];
                 let collapsed_groups = collapsed_groups_for_endpoint(state, &endpoint.endpoint_id)
@@ -371,7 +475,7 @@ pub(super) fn render_expanded(
                         }
                     })
             }
-            Row::Endpoint(_) => false,
+            Row::Endpoint(_) | Row::CoreMachine(..) => false,
         });
         if let Some(selected_row) = selected_row {
             *state.workspace_scroll = super::scroll::list_scroll_start_to_reveal(
@@ -399,6 +503,25 @@ pub(super) fn render_expanded(
     let mut y = body.y;
     for (row_index, row) in rows.iter().enumerate().skip(*state.workspace_scroll) {
         match row {
+            Row::CoreMachine(index, machine) => {
+                if y >= body.bottom() {
+                    break;
+                }
+                let Some(snapshot) = state.endpoints[*index].snapshot.as_deref() else {
+                    continue;
+                };
+                let machine = &snapshot.core_machines[*machine];
+                render_core_machine(
+                    buffer,
+                    Rect::new(body.x, y, content_width, 1),
+                    machine,
+                    state.collapsed_core_machines.contains(&machine.name),
+                    false,
+                    palette,
+                    hits,
+                );
+                y = y.saturating_add(1);
+            }
             Row::Endpoint(index) => {
                 if y >= body.bottom() {
                     break;
@@ -417,6 +540,7 @@ pub(super) fn render_expanded(
                     palette,
                 );
                 hits.machines.push(MachineHit {
+                    core_machine: None,
                     rect,
                     status_badge,
                     collapse_toggle: Rect::new(

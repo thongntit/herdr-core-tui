@@ -11,6 +11,16 @@ pub(crate) mod desktop;
 #[cfg(unix)]
 pub(crate) mod desktop_sync;
 
+/// Remote profiles reported by Core, including machines without live terminals.
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
+pub(crate) struct CoreMachine {
+    pub(crate) name: String,
+    #[serde(default)]
+    pub(crate) state: String,
+    #[serde(default)]
+    pub(crate) workspace_ids: Vec<String>,
+}
+
 const MODE_ENV: &str = "HERDR_CORE_TUI";
 pub(crate) const BINARY_NAME: &str = "hc-tui";
 

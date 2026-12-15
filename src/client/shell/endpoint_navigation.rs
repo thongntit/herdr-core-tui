@@ -57,6 +57,39 @@ impl ClientShellState {
         };
         let endpoint_id = hit.endpoint_id.clone();
         let collapse_toggle = super::contains(hit.collapse_toggle, point);
+        if let Some(name) = hit.core_machine.clone() {
+            if collapse_toggle {
+                if !self.collapsed_core_machines.remove(&name) {
+                    self.collapsed_core_machines.insert(name);
+                }
+            } else if let Some(machine) = self
+                .endpoints
+                .iter()
+                .find(|e| e.endpoint_id == endpoint_id)
+                .and_then(|e| e.snapshot.as_deref())
+                .and_then(|s| s.core_machines.iter().find(|m| m.name == name))
+            {
+                if let Some(id) = machine.workspace_ids.first().cloned() {
+                    self.collapsed_core_machines.remove(&name);
+                    self.focus_or_activate(
+                        endpoint_id,
+                        ClientEndpointFocusTarget::Workspace(id),
+                        outcome,
+                    );
+                } else {
+                    let message = match machine.state.as_str() {
+                        "connected" => format!(
+                            "{name} has no terminals. Start one with hc run --on {name} --bg"
+                        ),
+                        "needs_login" => format!("Sign in with hc machine login {name}"),
+                        _ => format!("Core machine {name} is not connected"),
+                    };
+                    self.receive_endpoint_unavailable(message);
+                }
+            }
+            outcome.repaint = true;
+            return true;
+        }
         if collapse_toggle || endpoint_id == self.active_endpoint_id {
             if !self.collapsed_endpoints.remove(&endpoint_id) {
                 self.collapsed_endpoints.insert(endpoint_id.clone());

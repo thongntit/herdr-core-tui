@@ -286,6 +286,7 @@ impl App {
         let catalog = match update {
             Ok(catalog) => catalog,
             Err(err) => {
+                self.core_machines.clear();
                 self.core_desktop_names.documents.clear();
                 self.core_desktop_names.spaces.clear();
                 self.core_desktop_names.locations.clear();
@@ -438,6 +439,36 @@ impl App {
             self.start_core_placement(&live);
         }
         self.start_core_space_rename();
+        // Keep machine membership out of the render loop. A state-only change
+        // (e.g. an empty machine reconnecting) also needs a new snapshot.
+        let mut machines = catalog.machines;
+        let mut indices = HashMap::new();
+        for (idx, machine) in machines.iter_mut().enumerate() {
+            machine.workspace_ids.clear();
+            indices.insert(machine.name.clone(), idx);
+        }
+        for (idx, workspace) in self.state.workspaces.iter().enumerate() {
+            let Some(name) = workspace
+                .focused_pane_id()
+                .and_then(|pane| self.core_machine_for_pane(idx, pane))
+            else {
+                continue;
+            };
+            // Older Core versions may only return qualified terminal addresses.
+            let owner = *indices.entry(name.to_owned()).or_insert_with(|| {
+                machines.push(crate::core::CoreMachine {
+                    name: name.to_owned(),
+                    state: "connected".into(),
+                    workspace_ids: Vec::new(),
+                });
+                machines.len() - 1
+            });
+            machines[owner].workspace_ids.push(workspace.id.clone());
+        }
+        if machines != self.core_machines {
+            self.core_machines = machines;
+            changed = true;
+        }
         changed
     }
 

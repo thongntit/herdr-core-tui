@@ -103,7 +103,8 @@ fn classic_companion_stays_ahead_of_ssh_when_it_connects_late() {
 
     state.set_endpoint_catalog(&profiles);
     state.ensure_classic_endpoint();
-    assert_eq!(state.endpoint_label(&classic), "Classic");
+    assert_eq!(state.endpoint_label(&ClientEndpointId::Local), "Local");
+    assert_eq!(state.endpoint_label(&classic), "Local (Classic)");
     assert_eq!(endpoint_order(&state), expected);
 
     state.set_endpoint_catalog(&profiles);
@@ -2876,4 +2877,111 @@ fn navigator_foreign_workspace_heading_keeps_the_workspace_target() {
             target: Some(ClientEndpointFocusTarget::Workspace(workspace_id)),
         }] if activated == &endpoint_id && workspace_id == "ws_1"
     ));
+}
+
+#[test]
+fn core_machines_share_local_transport_but_have_independent_rows_and_focus() {
+    let (mut state, ssh) = state_with_remote();
+    state.ensure_classic_endpoint();
+    let mut core = snapshot();
+    let mut remote = core.workspaces[0].clone();
+    remote.workspace_id = "ws_core".into();
+    remote.label = "remote-core-ws".into();
+    remote.focused = false;
+    core.workspaces.insert(0, remote);
+    core.core_machines = vec![
+        crate::core::CoreMachine {
+            name: "Build".into(),
+            state: "connected".into(),
+            workspace_ids: vec!["ws_core".into()],
+        },
+        crate::core::CoreMachine {
+            name: "away".into(),
+            state: "unreachable".into(),
+            workspace_ids: vec![],
+        },
+    ];
+    let crate::protocol::ServerMessage::EndpointControl { data, .. } =
+        crate::protocol::endpoint::snapshot_message(&core).unwrap()
+    else {
+        panic!()
+    };
+    let decoded = crate::protocol::endpoint::decode_snapshot(&data).unwrap();
+    assert_eq!(decoded, core);
+    state.set_snapshot(Box::new(decoded));
+    let frame = state.compose(130, 42).unwrap();
+    let text = frame_rows(&frame).join("\n");
+    assert!(text.contains("Core · Build"), "{text}");
+    assert!(
+        text.contains("Core · away") && text.contains("offline"),
+        "{text}"
+    );
+    assert!(state.hits.machines.iter().any(|h| h.endpoint_id == ssh));
+    assert!(state
+        .hits
+        .machines
+        .iter()
+        .any(|h| h.endpoint_id == ClientEndpointId::Classic));
+    let build = state
+        .hits
+        .machines
+        .iter()
+        .find(|h| h.core_machine.as_deref() == Some("Build"))
+        .unwrap();
+    let rect = build.rect;
+    let toggle = build.collapse_toggle;
+    let ws = state
+        .hits
+        .workspaces
+        .iter()
+        .find(|h| h.workspace_id == "ws_core")
+        .unwrap();
+    assert_eq!(ws.endpoint_id, ClientEndpointId::Local);
+    assert!(ws.rect.y > rect.y);
+    assert!(state.hits.workspaces[0].rect.y < rect.y);
+    let click = |state: &mut ClientShellState, x, y| {
+        state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: x,
+            row: y,
+            modifiers: KeyModifiers::empty(),
+        })])
+    };
+    let outcome = click(&mut state, rect.x + 5, rect.y);
+    assert!(
+        matches!(outcome.actions.as_slice(), [ClientShellAction::ActivateEndpoint {
+        endpoint_id: ClientEndpointId::Local, target: Some(ClientEndpointFocusTarget::Workspace(id))
+    }] if id == "ws_core")
+    );
+    click(&mut state, toggle.x, toggle.y);
+    state.compose(130, 42).unwrap();
+    assert!(!state
+        .hits
+        .workspaces
+        .iter()
+        .any(|h| h.workspace_id == "ws_core"));
+    assert!(state.hits.workspaces.iter().any(|h| h.endpoint_id == ssh));
+    assert!(state.collapsed_endpoints.is_empty());
+    state.sidebar_collapsed = true;
+    state.compose(130, 42).unwrap();
+    assert_eq!(
+        state
+            .hits
+            .machines
+            .iter()
+            .filter(|h| h.core_machine.is_some())
+            .count(),
+        2
+    );
+    core.core_machines.clear();
+    core.revision += 1;
+    let revision = core.revision;
+    state.set_snapshot(Box::new(core));
+    state.set_pane_surface(PaneSurfaceFrame {
+        projection_revision: revision,
+        surface_revision: revision,
+        ..surface()
+    });
+    state.compose(130, 42).unwrap();
+    assert!(!state.hits.machines.iter().any(|h| h.core_machine.is_some()));
 }

@@ -914,6 +914,9 @@ where
 /// Initial resource projection used by the stable client-owned shell.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClientShellSnapshot {
+    /// Optional JSON endpoint metadata. Keep the legacy bincode layout intact.
+    #[serde(skip)]
+    pub(crate) core_machines: Vec<crate::core::CoreMachine>,
     /// Changes whenever the endpoint process restarts.
     pub boot_id: String,
     /// Monotonic replacement revision within one endpoint boot.
@@ -2786,6 +2789,7 @@ mod tests {
     #[test]
     fn client_shell_snapshot_roundtrip() {
         let msg = ServerMessage::ClientShellSnapshot(Box::new(ClientShellSnapshot {
+            core_machines: Vec::new(),
             boot_id: "boot-1".into(),
             revision: 1,
             config_diagnostic: Some("endpoint config warning".into()),

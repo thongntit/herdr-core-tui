@@ -51,9 +51,9 @@ pub(super) fn global_menu_items(
     if let Some(hidden) = sidebar_agents_hidden {
         items.push((
             if hidden {
-                "show sidebar agents"
+                "show agents section"
             } else {
-                "hide sidebar agents"
+                "hide agents section"
             },
             ClientGlobalMenuAction::ToggleSidebarAgents,
         ));

@@ -55,6 +55,43 @@ pub(super) fn run_machine_command(args: &[String]) -> std::io::Result<i32> {
     }
 }
 
+// Core owns its own connections. Never turn a Core "via" command into
+// an SSH target or print it (it may include private arguments).
+#[derive(serde::Deserialize)]
+struct CoreProfile {
+    name: String,
+    host: String,
+    session: Option<String>,
+    state: String,
+}
+
+fn core_profiles() -> Vec<(String, CoreProfile)> {
+    #[cfg(unix)]
+    if crate::core::enabled() {
+        #[derive(serde::Deserialize)]
+        struct Profiles {
+            machines: Vec<CoreProfile>,
+        }
+        let result = crate::core::connection::call_with_timeout(
+            "machine.list",
+            serde_json::json!({}),
+            std::time::Duration::from_secs(2),
+        )
+        .and_then(|value| Ok(serde_json::from_value::<Profiles>(value)?));
+        match result {
+            Ok(profiles) => {
+                return profiles
+                    .machines
+                    .into_iter()
+                    .map(|m| (format!("core:{}", m.name), m))
+                    .collect()
+            }
+            Err(error) => eprintln!("Could not list Core machines: {error}"),
+        }
+    }
+    Vec::new()
+}
+
 fn list(args: &[String]) -> std::io::Result<i32> {
     let json = match args {
         [] => false,
@@ -65,7 +102,8 @@ fn list(args: &[String]) -> std::io::Result<i32> {
         }
     };
     let catalog = load_catalog()?;
-    let rows = catalog
+    let core = core_profiles();
+    let mut rows = catalog
         .ssh
         .iter()
         .map(|profile| MachineListRow {
@@ -77,6 +115,14 @@ fn list(args: &[String]) -> std::io::Result<i32> {
             selected: catalog.selected_profile.as_ref() == Some(&profile.id),
         })
         .collect::<Vec<_>>();
+    rows.extend(core.iter().map(|(id, profile)| MachineListRow {
+        id,
+        label: &profile.name,
+        target: &profile.host,
+        session: profile.session.as_deref().unwrap_or("default"),
+        enabled: true,
+        selected: false,
+    }));
     if json {
         println!(
             "{}",
@@ -102,7 +148,7 @@ fn list(args: &[String]) -> std::io::Result<i32> {
 struct MachineStatusRow<'a> {
     id: &'a str,
     label: &'a str,
-    status: &'static str,
+    status: &'a str,
     error: Option<String>,
 }
 
@@ -120,7 +166,19 @@ fn status(args: &[String]) -> std::io::Result<i32> {
         }
     }
     let catalog = load_catalog()?;
+    let core = core_profiles();
+    let core_match = selector.and_then(|name| {
+        core.iter().find(|(id, profile)| {
+            id == name
+                || (profile.name == name
+                    && !catalog
+                        .ssh
+                        .iter()
+                        .any(|p| p.label == name || p.id.as_str() == name))
+        })
+    });
     let profiles = match selector {
+        Some(_) if core_match.is_some() => Vec::new(),
         Some(selector) => match super::target::resolve_machine(&catalog.ssh, selector) {
             Ok(profile) => vec![profile],
             Err(error) => {
@@ -130,7 +188,7 @@ fn status(args: &[String]) -> std::io::Result<i32> {
         },
         None => catalog.ssh.iter().collect(),
     };
-    let rows = profiles
+    let mut rows = profiles
         .into_iter()
         .map(|profile| {
             let (status, error) = if !profile.enabled {
@@ -157,6 +215,16 @@ fn status(args: &[String]) -> std::io::Result<i32> {
             }
         })
         .collect::<Vec<_>>();
+    for (id, profile) in &core {
+        if selector.is_none() || core_match.is_some_and(|(selected, _)| selected == id) {
+            rows.push(MachineStatusRow {
+                id,
+                label: &profile.name,
+                status: &profile.state,
+                error: None,
+            });
+        }
+    }
     if json {
         println!(
             "{}",

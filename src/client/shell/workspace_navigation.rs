@@ -128,6 +128,16 @@ impl ClientShellState {
                 };
                 render::workspace_entries(snapshot, collapsed_groups)
             };
+            let entries =
+                if !mobile && endpoint.endpoint_id.is_local() && !snapshot.core_machines.is_empty()
+                {
+                    super::endpoint_sidebar::group_core_workspaces(snapshot, entries)
+                        .into_iter()
+                        .flatten()
+                        .collect()
+                } else {
+                    entries
+                };
             for entry in entries {
                 targets.push(WorkspaceNavigationTarget {
                     endpoint_id: endpoint.endpoint_id.clone(),
@@ -154,6 +164,21 @@ impl ClientShellState {
         };
         let target = targets.swap_remove(next);
         self.collapsed_endpoints.remove(&target.endpoint_id);
+        if target.endpoint_id.is_local() {
+            if let Some(machine) = self
+                .endpoints
+                .iter()
+                .find(|e| e.endpoint_id.is_local())
+                .and_then(|e| e.snapshot.as_deref())
+                .and_then(|s| {
+                    s.core_machines
+                        .iter()
+                        .find(|m| m.workspace_ids.contains(&target.workspace_id))
+                })
+            {
+                self.collapsed_core_machines.remove(&machine.name);
+            }
+        }
         if self.endpoints.len() == 1 && !mobile {
             self.reveal_workspace(&target.workspace_id);
         }

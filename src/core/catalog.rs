@@ -81,6 +81,7 @@ struct Foreground {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Catalog {
     pub(crate) terminals: Vec<CoreTerminal>,
+    pub(crate) machines: Vec<super::CoreMachine>,
     pub(crate) layouts: Vec<DesktopLayout>,
     pub(crate) observed_at: Instant,
 }
@@ -92,10 +93,17 @@ pub(crate) struct DesktopLayout {
     pub(crate) value: Option<Value>,
 }
 
+#[derive(Deserialize)]
+struct TerminalList {
+    terminals: Vec<CoreTerminal>,
+    #[serde(default)]
+    machines: Vec<super::CoreMachine>,
+}
+
 impl Catalog {
     async fn fetch(ensure_running: bool) -> io::Result<Self> {
         let observed_at = Instant::now();
-        let terminals = tokio::task::spawn_blocking(move || {
+        let list = tokio::task::spawn_blocking(move || {
             if ensure_running {
                 connection::ensure_running()?;
             }
@@ -103,6 +111,7 @@ impl Catalog {
         })
         .await
         .map_err(io::Error::other)??;
+        let terminals = list.terminals;
         let mut machines = BTreeSet::from([None]);
         machines.extend(
             terminals
@@ -125,22 +134,20 @@ impl Catalog {
         layouts.sort_by(|a, b| a.machine.cmp(&b.machine));
         Ok(Self {
             terminals,
+            machines: list.machines,
             layouts,
             observed_at,
         })
     }
 
-    fn list_terminals() -> io::Result<Vec<CoreTerminal>> {
-        #[derive(Deserialize)]
-        struct TerminalList {
-            terminals: Vec<CoreTerminal>,
-        }
-        let TerminalList { mut terminals } =
+    fn list_terminals() -> io::Result<TerminalList> {
+        let mut list: TerminalList =
             serde_json::from_value(connection::call("terminal.list", json!({}))?)?;
         if let Ok(caller) = std::env::var("HC_TERMINAL_ID") {
-            terminals.retain(|terminal| terminal.reference.address != caller);
+            list.terminals
+                .retain(|terminal| terminal.reference.address != caller);
         }
-        Ok(terminals)
+        Ok(list)
     }
 }
 
@@ -301,4 +308,26 @@ pub(crate) fn is_live(reference: &CoreTerminalRef) -> io::Result<bool> {
         terminal["created_ms"].as_u64() == Some(reference.created_ms)
             && terminal["state"].as_str() == Some("live"),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terminal_list_keeps_machines_without_terminals_and_accepts_older_cores() {
+        let list: TerminalList = serde_json::from_value(json!({
+            "terminals": [],
+            "machines": [
+                {"name": "empty", "state": "connected", "target": "user@host"},
+                {"name": "away", "state": "unreachable"}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(list.machines.len(), 2);
+        assert_eq!(list.machines[0].name, "empty");
+        assert_eq!(list.machines[1].state, "unreachable");
+        let old: TerminalList = serde_json::from_value(json!({"terminals": []})).unwrap();
+        assert!(old.machines.is_empty());
+    }
 }
