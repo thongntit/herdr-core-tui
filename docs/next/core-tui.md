@@ -1,7 +1,8 @@
 # Herdr TUI for Herdr Core
 
-This port uses the interface, keybindings and configuration from Herdr TUI
-0.9.5. It opens the running terminals from Herdr Core (`hc`) and shares those
+`hc-tui` has its own release version. It uses the interface, keybindings and
+configuration from Herdr TUI 0.9.5. Classic SSH installs use that upstream
+version. The TUI opens running terminals from Herdr Core (`hc`) and shares those
 programs with Herdr Desktop. The same sidebar can show Classic Herdr sessions
 alongside Core spaces. The release provides a macOS build for Apple Silicon.
 You can also build from source on Linux.

@@ -659,8 +659,16 @@ struct RemoteManifestReleaseRef<'a> {
     sha256: &'a BTreeMap<String, String>,
 }
 
-fn current_version() -> String {
-    crate::build_info::version()
+// SSH installs resolve official Classic assets, whose releases are independent
+// of the hc-tui package. Update this when rebasing onto a new Classic release.
+const CLASSIC_RELEASE: &str = "0.9.5";
+
+fn remote_release_version() -> String {
+    if crate::build_info::is_preview() {
+        crate::build_info::version()
+    } else {
+        CLASSIC_RELEASE.to_owned()
+    }
 }
 
 fn current_channel() -> &'static str {
@@ -1684,7 +1692,7 @@ fn known_remote_binary_candidate_script(platform: &RemotePlatform) -> String {
 user=${USER:-}
 version="#,
     );
-    script.push_str(&shell_quote(&current_version()));
+    script.push_str(&shell_quote(&remote_release_version()));
     script.push_str(
         r#"
 emit() {
@@ -1875,7 +1883,7 @@ fn install_source_description_for(
     } else {
         format!(
             "the {} {} asset for {}",
-            current_version(),
+            remote_release_version(),
             current_channel(),
             platform.asset_key()
         )
@@ -1912,9 +1920,9 @@ fn local_binary_can_seed_remote(platform: &RemotePlatform) -> bool {
 
 fn windows_package_identity(custom: bool, sha256: &str) -> String {
     if custom {
-        format!("{}-custom.{sha256}", current_version())
+        format!("{}-custom.{sha256}", remote_release_version())
     } else {
-        current_version()
+        remote_release_version()
     }
 }
 
@@ -2060,7 +2068,7 @@ fn confirm_remote_install_with_running_server(
             eprintln!("  server: v{}", version_label(version.as_deref()));
             eprintln!(
                 "Herdr will install {} without stopping the running remote server.",
-                current_version()
+                remote_release_version()
             );
         }
         return Ok(false);
@@ -2084,7 +2092,7 @@ fn confirm_remote_install_with_running_server(
         eprintln!("  server: v{}", version_label(version.as_deref()));
         eprintln!(
             "Herdr will install {} and hand off live pane processes to the prepared server.",
-            current_version()
+            remote_release_version()
         );
         return Ok(false);
     }
@@ -2098,7 +2106,7 @@ fn confirm_remote_install_with_running_server(
     eprintln!();
     eprint!(
         "Install {} and stop the remote server now? [y/N] ",
-        current_version()
+        remote_release_version()
     );
     io::stderr().flush()?;
 
@@ -2300,14 +2308,14 @@ fn confirm_remote_server_stop(
         eprintln!(
             "remote herdr server on {target} is still running v{}; it will use {} after it restarts.",
             version_label(version),
-            current_version()
+            remote_release_version()
         );
         return Ok(false);
     }
 
     eprintln!("remote herdr server on {target} is currently running:");
     eprintln!("  server: v{}", version_label(version));
-    eprintln!("  prepared binary: {}", current_version());
+    eprintln!("  prepared binary: {}", remote_release_version());
     eprintln!();
 
     match reason {
@@ -2537,7 +2545,7 @@ fn remote_release_asset(asset_key: &str) -> io::Result<RemoteReleaseAsset> {
         });
     }
 
-    let current_version = current_version();
+    let current_version = remote_release_version();
     let manifest_bytes = fetch_remote_manifest(STABLE_UPDATE_MANIFEST_URL)?;
     let manifest: RemoteUpdateManifest = serde_json::from_slice(&manifest_bytes)
         .map_err(|err| io::Error::other(format!("failed to parse update manifest JSON: {err}")))?;
@@ -2620,14 +2628,14 @@ fn confirm_remote_install(
     if !io::stdin().is_terminal() {
         return Err(io::Error::other(format!(
             "matching remote herdr {} is not installed at {}; run from an interactive terminal to approve installation",
-            current_version(),
+            remote_release_version(),
             remote_herdr.executable.display()
         )));
     }
 
     eprintln!(
         "matching herdr {} is not installed on {target} for {}.",
-        current_version(),
+        remote_release_version(),
         remote_herdr.platform.asset_key()
     );
     eprint!(
@@ -5142,7 +5150,10 @@ function Get-Process {
 
         assert!(script.contains("emit \"$home/.local/bin/herdr\""));
         assert!(!script.contains("mise/shims/herdr"));
-        assert!(script.contains(&format!("version={}", shell_quote(&current_version()))));
+        assert!(script.contains(&format!(
+            "version={}",
+            shell_quote(&remote_release_version())
+        )));
         assert!(
             script.contains("emit \"$home/.local/share/mise/installs/herdr/$version/bin/herdr\"")
         );
@@ -5327,11 +5338,11 @@ function Get-Process {
         assert!(!local_binary_can_seed_remote(&windows));
         assert_eq!(
             windows_package_identity(true, &"a".repeat(64)),
-            format!("{}-custom.{}", current_version(), "a".repeat(64))
+            format!("{}-custom.{}", remote_release_version(), "a".repeat(64))
         );
         assert_eq!(
             windows_package_identity(false, "ignored"),
-            current_version()
+            remote_release_version()
         );
     }
 
@@ -5380,6 +5391,13 @@ function Get-Process {
             .unwrap(),
             RemoteServerStatus::NotRunning
         );
+    }
+
+    #[test]
+    fn stable_ssh_setup_uses_the_classic_release() {
+        if !crate::build_info::is_preview() {
+            assert_eq!(remote_release_version(), CLASSIC_RELEASE);
+        }
     }
 
     #[test]
@@ -5553,7 +5571,7 @@ function Get-Process {
         assert!(command.contains("--expected-version 0.7.9"));
         assert!(!command.contains(&format!(
             "--expected-protocol {CURRENT_PROTOCOL} --expected-version {}",
-            current_version()
+            remote_release_version()
         )));
     }
 
@@ -5587,7 +5605,7 @@ function Get-Process {
             install_source_description_for(&platform, None, false),
             format!(
                 "the {} {} asset for {}",
-                current_version(),
+                remote_release_version(),
                 current_channel(),
                 platform.asset_key()
             )

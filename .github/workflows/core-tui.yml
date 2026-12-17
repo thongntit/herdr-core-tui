@@ -25,6 +25,8 @@ env:
 jobs:
   macos:
     name: Test and build on Apple Silicon
+    outputs:
+      version: ${{ steps.package.outputs.version }}
     runs-on: macos-15
     timeout-minutes: 25
     steps:
@@ -61,6 +63,7 @@ jobs:
         run: cargo build --release --locked --target "$HC_TUI_TARGET"
 
       - name: Package archive and checksum
+        id: package
         shell: bash
         run: |
           set -euo pipefail
@@ -72,10 +75,8 @@ jobs:
           test "$(lipo -archs "$stage/hc-tui")" = arm64
           version_output=$("$stage/hc-tui" --version)
           printf '%s\n' "$version_output"
-          case "$version_output" in
-            "hc-tui "*) ;;
-            *) echo "unexpected executable version output: $version_output" >&2; exit 1 ;;
-          esac
+          [[ "$version_output" =~ ^hc-tui\ ([0-9]+\.[0-9]+\.[0-9]+)$ ]]
+          echo "version=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
           test "$("$stage/herdrc" --version)" = "$version_output"
           help_output=$("$stage/hc-tui" --help)
           [[ "$help_output" == *"Usage: hc-tui [options]"* ]]
@@ -110,6 +111,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          HC_TUI_VERSION: ${{ needs.macos.outputs.version }}
         run: |
           set -euo pipefail
           head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
@@ -130,8 +132,8 @@ jobs:
           fi
 
           notes="$RUNNER_TEMP/hc-tui-release-notes.md"
-          printf '`hc-tui` is the new command for Herdr Core TUI. This Apple Silicon build includes the `herdrc` alias.\n\nSource commit `%s`.\n\n[Install instructions](%s/%s/blob/%s/docs/next/core-tui.md)\n' \
+          printf 'This Apple Silicon build includes `hc-tui` and the `herdrc` alias.\n\nSource commit `%s`.\n\n[Install instructions](%s/%s/blob/%s/docs/next/core-tui.md)\n' \
             "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_SHA" > "$notes"
           gh release create "$tag" "$HC_TUI_ARCHIVE" "$HC_TUI_ARCHIVE.sha256" \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
-            --title "hc-tui for Apple Silicon (${GITHUB_SHA:0:12})" --notes-file "$notes"
+            --title "hc-tui $HC_TUI_VERSION for Apple Silicon" --notes-file "$notes"
