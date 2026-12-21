@@ -543,6 +543,12 @@ fn main() -> io::Result<()> {
         }
     };
 
+    if core::enabled() && remote_launch.is_some() {
+        eprintln!("error: hc-tui connects to Herdr Core machines; Classic Herdr Server SSH is not supported");
+        eprintln!("use `hc machine add` to configure a Core machine");
+        std::process::exit(2);
+    }
+
     if remote_launch.is_some()
         && args.get(1).is_some()
         && !args.iter().any(|a| {
@@ -619,6 +625,22 @@ fn main() -> io::Result<()> {
 
     if args.iter().any(|a| a == "--help" || a == "-h") {
         platform::begin_cli_output();
+        if core::enabled() {
+            println!("hc-tui — terminal client for Herdr Core");
+            println!();
+            println!("Usage: hc-tui [options]");
+            println!("       hc-tui machine list [--json]");
+            println!("       hc-tui machine status [core:<name>|<name>] [--json]");
+            println!();
+            println!("Options:");
+            println!("  --version, -V       Print version and exit");
+            println!("  --default-config    Print default configuration and exit");
+            println!("  --skill             Print the agent skill file and exit");
+            println!("  --help, -h          Show this help");
+            println!();
+            println!("Core machines are managed with `hc machine`.");
+            return Ok(());
+        }
         println!("{name} — terminal workspace manager for AI coding agents");
         println!();
         println!("Usage: {name} [options]");

@@ -985,7 +985,7 @@ fn federated_launch_opens_local_directly_while_saved_ssh_is_unavailable() {
 }
 
 #[test]
-fn classic_companion_keeps_focus_after_background_core_updates() {
+fn core_client_ignores_classic_server_and_keeps_core_updates() {
     let _lock = test_lock();
     let base = unique_test_dir();
     let config_home = base.join("config");
@@ -1027,15 +1027,7 @@ fn classic_companion_keeps_focus_after_background_core_updates() {
     let core_workspace_id = core_workspace["result"]["workspace"]["workspace_id"]
         .as_str()
         .unwrap();
-    let classic_workspace = create_workspace(&classic_api, "classic-space");
-    let classic_pane = classic_workspace["result"]["root_pane"]["pane_id"]
-        .as_str()
-        .unwrap();
-    send_pane_shell_command(
-        &classic_api,
-        classic_pane,
-        "printf 'CLASSIC_%s\\n' PRESENTED",
-    );
+    create_workspace(&classic_api, "classic-space");
 
     let client = spawn_client_process_with_args(
         &config_home,
@@ -1049,36 +1041,12 @@ fn classic_companion_keeps_focus_after_background_core_updates() {
         let bytes = output.lock().unwrap().bytes.clone();
         terminal_screen::text(&bytes, 80, 24)
     };
-    let mut writer = master.take_writer().unwrap();
+    let _writer = master.take_writer().unwrap();
     assert!(
         wait_until(Duration::from_secs(10), Duration::from_millis(25), || {
-            screen().contains("classic-space")
+            screen().contains("core-space")
         }),
-        "Classic workspace must be visible: {}",
-        screen()
-    );
-
-    let before = screen();
-    let core_header = before
-        .lines()
-        .position(|line| line.split('│').next().unwrap_or_default().trim() == "▾ Local")
-        .unwrap();
-    let classic_header = before
-        .lines()
-        .position(|line| line.trim_start().starts_with("▾ Local (Classic)"))
-        .unwrap();
-    assert!(core_header < classic_header, "{before}");
-    let row = before
-        .lines()
-        .position(|line| line.contains("classic-space"))
-        .unwrap()
-        + 1;
-    write!(writer, "\x1b[<0;7;{row}M\x1b[<0;7;{row}m").unwrap();
-    assert!(
-        wait_until(Duration::from_secs(10), Duration::from_millis(25), || {
-            screen().contains("CLASSIC_PRESENTED")
-        }),
-        "clicking Classic must show its pane: {}",
+        "Core workspace must be visible: {}",
         screen()
     );
 
@@ -1099,24 +1067,11 @@ fn classic_companion_keeps_focus_after_background_core_updates() {
         );
     }
 
-    assert!(
-        wait_until(Duration::from_secs(8), Duration::from_millis(100), || {
-            let shown = screen();
-            if shown.contains("CLASSIC_INPUT_AFTER_REFRESH") {
-                return true;
-            }
-            if shown.contains("CLASSIC_PRESENTED") {
-                writer
-                    .write_all(b"printf 'CLASSIC_%s\\n' INPUT_AFTER_REFRESH\r")
-                    .unwrap();
-            }
-            false
-        }),
-        "Classic must keep terminal input after Core refreshes: {}",
-        screen()
-    );
+    let shown = screen();
+    assert!(!shown.contains("Local (Classic)"), "{shown}");
+    assert!(!shown.contains("classic-space"), "{shown}");
 
-    drop(writer);
+    drop(_writer);
     drop(client);
     drop(classic);
     cleanup_spawned_herdr(core, base);

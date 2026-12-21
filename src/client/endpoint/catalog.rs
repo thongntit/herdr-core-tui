@@ -107,6 +107,11 @@ impl EndpointCatalog {
     }
 
     pub(crate) fn load_profiles() -> Result<Vec<SavedSshEndpoint>, String> {
+        // hc-tui is a Core client. Legacy Herdr Server SSH profiles belong to
+        // the upstream TUI and must never be activated from the Core port.
+        if crate::core::enabled() {
+            return Ok(Vec::new());
+        }
         // Live clients keep their own selection, independent of other attached clients.
         Self::load_from_path(&catalog_path()).map(|catalog| catalog.ssh)
     }

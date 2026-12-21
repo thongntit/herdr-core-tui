@@ -232,14 +232,15 @@ fn run_client_with_mode(
     crate::logging::startup("client");
     info!(path = %socket_path.display(), "{log_message}");
 
-    let endpoint_catalog = if client_rendered_shell && !is_remote_client_process() {
-        endpoint::EndpointCatalog::load().unwrap_or_else(|error| {
-            warn!(%error, "saved SSH endpoint catalog is unavailable");
+    let endpoint_catalog =
+        if client_rendered_shell && !is_remote_client_process() && !crate::core::enabled() {
+            endpoint::EndpointCatalog::load().unwrap_or_else(|error| {
+                warn!(%error, "saved SSH endpoint catalog is unavailable");
+                endpoint::EndpointCatalog::default()
+            })
+        } else {
             endpoint::EndpointCatalog::default()
-        })
-    } else {
-        endpoint::EndpointCatalog::default()
-    };
+        };
     let federated = endpoint_catalog.has_enabled_ssh()
         || (client_rendered_shell && crate::core::enabled() && !is_remote_client_process());
 
@@ -493,9 +494,9 @@ async fn run_client_loop(
         detached_process_children: Vec::new(),
         shell: config.shell_config.map(shell::ClientShellState::new),
     };
-    let classic_companion =
+    let core_client =
         state.shell.is_some() && crate::core::enabled() && !is_remote_client_process();
-    let mut federated = endpoint_catalog.has_enabled_ssh() || classic_companion;
+    let mut federated = endpoint_catalog.has_enabled_ssh() || core_client;
     if let Some(shell) = state.shell.as_mut() {
         shell.set_host_reports_key_releases(config.host_escape_disambiguation_active);
         shell.set_host_erase_byte(crate::platform::terminal_erase_byte());
@@ -650,12 +651,6 @@ async fn run_client_loop(
             write_stream
                 .connection(&endpoint::ClientEndpointId::Local)
                 .map(|connection| connection.generation),
-            std::time::Instant::now(),
-        );
-    }
-    if classic_companion {
-        supervisors.add_classic(
-            crate::server::socket_paths::default_classic_client_socket_path(),
             std::time::Instant::now(),
         );
     }

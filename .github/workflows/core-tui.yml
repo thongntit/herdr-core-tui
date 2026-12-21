@@ -52,12 +52,11 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
-      - name: Test Core and Classic integration contracts
+      - name: Test Core-only integration contracts
         run: |
           cargo test --locked --bin herdr core::
-          cargo test --locked --bin herdr classic_companion
           cargo test --locked --bin herdr client::shell::
-          cargo test --locked --test client_mode classic_companion_keeps_focus
+          cargo test --locked --test client_mode core_client_ignores_classic_server
 
       - name: Build
         run: cargo build --release --locked --target "$HC_TUI_TARGET"

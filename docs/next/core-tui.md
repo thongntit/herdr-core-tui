@@ -1,11 +1,10 @@
 # Herdr TUI for Herdr Core
 
 `hc-tui` has its own release version. It uses the interface, keybindings and
-configuration from Herdr TUI 0.9.5. Classic SSH installs use that upstream
-version. The TUI opens running terminals from Herdr Core (`hc`) and shares those
-programs with Herdr Desktop. The same sidebar can show Classic Herdr sessions
-alongside Core spaces. The release provides a macOS build for Apple Silicon.
-You can also build from source on Linux.
+configuration from Herdr TUI 0.9.5. It is a Herdr Core (`hc`) client that opens
+Core terminals and shares those programs with Herdr Desktop. It does not connect
+to Classic Herdr Server sessions or SSH hosts running Herdr Server. The release
+provides a macOS build for Apple Silicon. You can also build from source on Linux.
 
 ## Install the latest release
 
@@ -56,21 +55,16 @@ The port uses the normal Herdr TUI `config.toml`, including custom keys and
 themes. It looks for the same Core socket as `hc`, including `HC_SESSION`
 and `HC_SOCKET`.
 
-## Local and remote sessions
+## Local and remote Core machines
 
 - **Local** shows the local Core spaces shared with Herdr Desktop.
-- **Local (Classic)** appears when your default local `herdr` server is running.
-  Start it with `herdr` if needed.
 - Run `hc machine add workbox` to add a remote running `hc`. It appears as
   **Core · workbox** even when offline or empty. Click its name to focus its
   first workspace, or use the arrow to collapse the group. To start a shell
   on an empty machine, run `hc run --on workbox --bg`.
-- `hc-tui machine list` and `hc-tui machine status` include Core and Classic
-  SSH machines. If both use the same name, use
-  `hc-tui machine status core:workbox` to select the Core machine.
-- Add a Classic SSH host to the sidebar with
-  `hc-tui machine add workbox --label Workbox`. The remote needs `herdr`.
-  Use `hc-tui --remote workbox` to open that Classic session directly.
+- `hc-tui machine list` and `hc-tui machine status` show Core machines. Manage
+  them with `hc machine`; `hc-tui machine add` and `hc-tui --remote` are not
+  supported.
 
 ## Sidebar
 

@@ -35,6 +35,9 @@ struct MachineListRow<'a> {
 }
 
 pub(super) fn run_machine_command(args: &[String]) -> std::io::Result<i32> {
+    if crate::core::enabled() {
+        return run_core_machine_command(args);
+    }
     match args.first().map(String::as_str) {
         Some("list") => list(&args[1..]),
         Some("status") => status(&args[1..]),
@@ -50,6 +53,86 @@ pub(super) fn run_machine_command(args: &[String]) -> std::io::Result<i32> {
         }
         _ => {
             eprintln!("{HELP}");
+            Ok(2)
+        }
+    }
+}
+
+fn run_core_machine_command(args: &[String]) -> std::io::Result<i32> {
+    match args.first().map(String::as_str) {
+        Some("list") if args.len() <= 2 && args.get(1).is_none_or(|arg| arg == "--json") => {
+            let machines = core_profiles();
+            if args.get(1).is_some() {
+                println!("{}", serde_json::to_string_pretty(&machines.iter().map(|(id, machine)| {
+                    serde_json::json!({"id": id, "label": machine.name, "host": machine.host, "session": machine.session, "state": machine.state})
+                }).collect::<Vec<_>>()).map_err(std::io::Error::other)?);
+            } else if machines.is_empty() {
+                println!("No Herdr Core machines configured.");
+            } else {
+                for (id, machine) in machines {
+                    println!(
+                        "{}\t{}\t{}\t{}",
+                        id, machine.name, machine.host, machine.state
+                    );
+                }
+            }
+            Ok(0)
+        }
+        Some("status") => {
+            let mut selector = None;
+            let mut json = false;
+            for arg in &args[1..] {
+                if arg == "--json" && !json {
+                    json = true;
+                } else if !arg.starts_with('-') && selector.is_none() {
+                    selector = Some(arg.as_str());
+                } else {
+                    eprintln!("usage: hc-tui machine status [core:<name>|<name>] [--json]");
+                    return Ok(2);
+                }
+            }
+            let machines = core_profiles();
+            let rows = machines
+                .iter()
+                .filter(|(id, machine)| {
+                    selector.is_none_or(|value| {
+                        value == id
+                            || value == machine.name
+                            || value == format!("core:{}", machine.name)
+                    })
+                })
+                .map(|(id, machine)| {
+                    serde_json::json!({
+                        "id": id, "label": machine.name, "host": machine.host,
+                        "session": machine.session, "status": machine.state
+                    })
+                })
+                .collect::<Vec<_>>();
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&rows).map_err(std::io::Error::other)?
+                );
+            } else if rows.is_empty() {
+                println!("No matching Herdr Core machines.");
+            } else {
+                for row in rows {
+                    println!(
+                        "{}\t{}\t{}",
+                        row["id"].as_str().unwrap_or(""),
+                        row["label"].as_str().unwrap_or(""),
+                        row["status"].as_str().unwrap_or("unknown")
+                    );
+                }
+            }
+            Ok(0)
+        }
+        Some("help" | "--help" | "-h") => {
+            println!("Usage:\n  hc-tui machine list [--json]\n  hc-tui machine status [core:<name>|<name>] [--json]\n\nCore machines are managed by `hc machine`. Classic Herdr Server SSH is not supported.");
+            Ok(0)
+        }
+        _ => {
+            eprintln!("error: hc-tui supports listing Core machines only; manage them with `hc machine`. Classic Herdr Server machines are not supported.");
             Ok(2)
         }
     }
