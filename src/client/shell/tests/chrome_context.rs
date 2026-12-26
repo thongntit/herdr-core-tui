@@ -428,6 +428,50 @@ fn global_menu_opens_from_sidebar_and_routes_client_actions() {
 }
 
 #[test]
+fn hidden_agents_show_attention_by_tab_position_on_the_owning_machine() {
+    let mut view = snapshot();
+    view.core_machines.push(crate::core::CoreMachine {
+        name: "Build".into(),
+        state: "connected".into(),
+        workspace_ids: vec!["ws_1".into()],
+    });
+    view.workspaces[0].label = "scraper".into();
+    for (number, label, agent_status) in [
+        (7, "solver", AgentStatus::Done),
+        (4, "review", AgentStatus::Blocked),
+        (9, "running", AgentStatus::Working),
+    ] {
+        view.tabs.push(ClientShellTab {
+            tab_id: format!("tab_{number}"),
+            number,
+            label: label.into(),
+            custom_label: true,
+            focused: false,
+            agent_status,
+            ..view.tabs[0].clone()
+        });
+    }
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.config.preferences.sidebar_agents_hidden = true;
+    state.set_snapshot(Box::new(view));
+    state.set_pane_surface(surface());
+    let frame = state.compose(120, 32).unwrap();
+    let rows = frame_rows(&frame);
+    let space = rows.iter().find(|row| row.contains("scraper")).unwrap();
+    assert!(space.contains("✓2 !3"), "{space}");
+    let text = rows.join("\n");
+    assert!(
+        text.contains("✓ solver") && text.contains("! review"),
+        "{text}"
+    );
+    assert!(!text.contains("! running") && !text.contains("✓ running"));
+    state.config.preferences.sidebar_agents_hidden = false;
+    let visible = state.compose(120, 32).unwrap();
+    let text = frame_rows(&visible).join("\n");
+    assert!(!text.contains("✓2") && !text.contains("!3") && !text.contains("! review"));
+}
+
+#[test]
 fn sidebar_agents_toggle_gives_workspaces_space_and_restores_preference() {
     for federated in [false, true] {
         let path = std::env::temp_dir().join(format!(

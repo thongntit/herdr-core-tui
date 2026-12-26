@@ -2911,9 +2911,9 @@ fn core_machines_share_local_transport_but_have_independent_rows_and_focus() {
     state.set_snapshot(Box::new(decoded));
     let frame = state.compose(130, 42).unwrap();
     let text = frame_rows(&frame).join("\n");
-    assert!(text.contains("Core · Build"), "{text}");
+    assert!(text.contains("▾ Build"), "{text}");
     assert!(
-        text.contains("Core · away") && text.contains("offline"),
+        text.contains("▾ away") && text.contains("offline"),
         "{text}"
     );
     assert!(state.hits.machines.iter().any(|h| h.endpoint_id == ssh));

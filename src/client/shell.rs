@@ -196,6 +196,15 @@ fn status_icon(
     }
 }
 
+fn tab_attention_marker(status: crate::api::schema::AgentStatus) -> Option<&'static str> {
+    use crate::api::schema::AgentStatus;
+    match status {
+        AgentStatus::Blocked => Some("!"),
+        AgentStatus::Done => Some("✓"),
+        _ => None,
+    }
+}
+
 fn status_dot(status: crate::api::schema::AgentStatus) -> &'static str {
     status_icon(status, crate::config::StatusIndicatorStyle::Dots)
 }

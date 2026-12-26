@@ -56,7 +56,11 @@ struct SharedWorkspaceName {
 }
 
 impl DesktopWorkspaceNames {
-    fn update_documents(&mut self, layouts: Vec<DesktopLayout>, terminals: &[CoreTerminal]) {
+    fn update_documents(
+        &mut self,
+        layouts: Vec<DesktopLayout>,
+        terminals: &[CoreTerminal],
+    ) -> bool {
         let owners: HashSet<_> = terminals
             .iter()
             .filter_map(|terminal| terminal.reference.machine_and_id().0)
@@ -97,7 +101,7 @@ impl DesktopWorkspaceNames {
             }
         }
         if !changed {
-            return;
+            return false;
         }
         self.spaces.clear();
         self.locations.clear();
@@ -135,6 +139,7 @@ impl DesktopWorkspaceNames {
                 }
             }
         }
+        true
     }
 
     fn reconcile(
@@ -349,7 +354,8 @@ impl App {
             }
         }
 
-        self.core_desktop_names
+        let layout_changed = self
+            .core_desktop_names
             .update_documents(catalog.layouts, &catalog.terminals);
         let (adopted, active_adopted) = self.adopt_remote_fallbacks(&live, &mut attached);
         let mut pending = Pending {
@@ -431,7 +437,9 @@ impl App {
             &self.terminal_runtimes,
             &live,
         );
-        if attached_new_terminals || names_changed {
+        let order_changed =
+            (layout_changed || attached_new_terminals) && self.restore_remote_desktop_order();
+        if attached_new_terminals || names_changed || order_changed {
             self.schedule_session_save();
             changed = true;
         }
@@ -472,6 +480,156 @@ impl App {
         changed
     }
 
+    // Restored workspaces and newly imported tabs can arrive in different
+    // batches. Use the owning Desktop document's order for both.
+    fn restore_remote_desktop_order(&mut self) -> bool {
+        self.core_desktop_names
+            .restore_order(&mut self.state, |id| {
+                self.terminal_runtimes
+                    .get(id)?
+                    .core_reference()
+                    .map(|reference| reference.address.as_str())
+            })
+    }
+}
+
+impl DesktopWorkspaceNames {
+    fn restore_order<'a>(
+        &self,
+        state: &mut super::state::AppState,
+        address: impl Fn(&TerminalId) -> Option<&'a str>,
+    ) -> bool {
+        let mut changed = false;
+        for (machine, (_, document)) in &self.documents {
+            let Some(machine) = machine.as_deref() else {
+                continue;
+            };
+            let mut ordered = Vec::new();
+            for space in &document.spaces {
+                let Some(workspace) = state.workspaces.iter_mut().find(|workspace| {
+                    self.workspaces
+                        .get(&workspace.id)
+                        .and_then(|state| state.target.as_ref())
+                        .is_some_and(|target| {
+                            target.machine.as_deref() == Some(machine)
+                                && target.space_id == space.id
+                        })
+                }) else {
+                    continue;
+                };
+                ordered.push(workspace.id.clone());
+                let mut next = 0;
+                for desktop_tab in &space.tabs {
+                    let Some(index) = workspace.tabs.iter().position(|tab| {
+                        tab.panes.values().any(|pane| {
+                            address(&pane.attached_terminal_id)
+                                .and_then(|address| self.locations.get(address))
+                                .is_some_and(|location| {
+                                    location.space.machine.as_deref() == Some(machine)
+                                        && location.space.space_id == space.id
+                                        && location.tab_id == desktop_tab.id
+                                })
+                        })
+                    }) else {
+                        continue;
+                    };
+                    if index >= next {
+                        changed |= workspace.move_tab(index, next);
+                        next += 1;
+                    }
+                }
+            }
+            let current = state
+                .workspaces
+                .iter()
+                .filter(|workspace| ordered.contains(&workspace.id))
+                .map(|workspace| &workspace.id);
+            if !current.eq(ordered.iter()) {
+                changed |= state.move_workspace_block(&ordered, None);
+            }
+        }
+        changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn restored_remote_spaces_and_tabs_follow_desktop_order_and_keep_focus() {
+        let mut state = super::super::state::AppState::test_new();
+        let mut names = DesktopWorkspaceNames::default();
+        let mut addresses = HashMap::new();
+        for machine in ["build", "other"] {
+            let value = json!({"spaces": [
+                {"id":"first","tabs":[
+                    {"id":"a","root":{"type":"block","content":{"terminal":"t1"}}},
+                    {"id":"b","root":{"type":"block","content":{"terminal":"t2"}}}
+                ]},
+                {"id":"second","tabs":[{"id":"c"}]}
+            ]});
+            let mut document = desktop::parse_document(value).unwrap();
+            document.qualify_terminals(machine);
+            names
+                .documents
+                .insert(Some(machine.into()), (Some(1), Arc::new(document)));
+            for space_id in ["second", "first"] {
+                let mut workspace = Workspace::test_new(&format!("{machine}/{space_id}"));
+                let space = DesktopSpaceTarget {
+                    machine: Some(machine.into()),
+                    space_id: space_id.into(),
+                };
+                if space_id == "first" {
+                    workspace.test_add_tab(Some("a"));
+                    for (tab, (tab_id, id)) in workspace.tabs.iter().zip([("b", "t2"), ("a", "t1")])
+                    {
+                        let address = format!("{machine}/{id}");
+                        addresses.insert(
+                            tab.terminal_id(tab.root_pane).unwrap().clone(),
+                            address.clone(),
+                        );
+                        names.locations.insert(
+                            address,
+                            DesktopLocation {
+                                space: space.clone(),
+                                tab_id: tab_id.into(),
+                            },
+                        );
+                    }
+                }
+                names.workspaces.insert(
+                    workspace.id.clone(),
+                    SharedWorkspaceName {
+                        target: Some(space),
+                        ..Default::default()
+                    },
+                );
+                state.workspaces.push(workspace);
+            }
+        }
+        state.active = Some(1);
+        state.selected = 2;
+        let order = |state: &mut super::super::state::AppState| {
+            names.restore_order(state, |id| addresses.get(id).map(String::as_str))
+        };
+        assert!(order(&mut state));
+        assert!(!order(&mut state));
+        for (pair, machine) in state.workspaces.chunks_exact(2).zip(["build", "other"]) {
+            assert_eq!(
+                pair[0].custom_name.as_deref(),
+                Some(format!("{machine}/first").as_str())
+            );
+            assert_eq!(pair[0].tabs[0].custom_name.as_deref(), Some("a"));
+            assert_eq!(pair[0].active_tab_index(), 1);
+        }
+        assert_eq!(state.active, Some(0));
+        assert_eq!(state.selected, 3);
+    }
+}
+
+impl App {
     // Before remote Desktop documents were available, each claimed terminal
     // could have been restored in a synthetic workspace of its own. Reuse the
     // pane and its live attachment when the layout becomes available.

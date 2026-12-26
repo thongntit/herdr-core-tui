@@ -24,7 +24,7 @@ pub(crate) fn render_tab_bar(
     let desired_widths = tabs
         .iter()
         .map(|tab| {
-            let label = tab_label(tab);
+            let label = tab_label(tab, config.preferences.sidebar_agents_hidden);
             display_width(&label).saturating_add(4).max(MIN_TAB_WIDTH)
         })
         .collect::<Vec<_>>();
@@ -92,7 +92,7 @@ pub(crate) fn render_tab_bar(
     let mut first_visible = None;
     let mut last_visible = None;
     for (index, tab) in tabs.iter().enumerate().skip(*tab_scroll) {
-        let name = tab_label(tab);
+        let name = tab_label(tab, config.preferences.sidebar_agents_hidden);
         let desired = desired_widths[index];
         let remaining = tab_right.saturating_sub(x);
         let width = desired.min(remaining);
@@ -123,6 +123,14 @@ pub(crate) fn render_tab_bar(
             right_padding = padding.saturating_sub(left) as usize,
         );
         put_text(buffer, rect.x, rect.y, rect.width, &text, style);
+        if config.preferences.sidebar_agents_hidden
+            && tab_attention_marker(tab.agent_status).is_some()
+        {
+            let marker_x = rect.x + left;
+            if marker_x < rect.right() {
+                buffer[(marker_x, rect.y)].set_fg(status_color(tab.agent_status, palette));
+            }
+        }
         hits.tabs.push((rect, tab.tab_id.clone()));
         first_visible.get_or_insert(index);
         last_visible = Some(index);
@@ -371,12 +379,17 @@ fn max_tab_scroll(widths: &[u16], available: u16) -> usize {
     start
 }
 
-fn tab_label(tab: &ClientShellTab) -> String {
+fn tab_label(tab: &ClientShellTab, agents_hidden: bool) -> String {
+    let mut label = tab.label.clone();
     if tab.zoomed {
-        format!("{} Z", tab.label)
-    } else {
-        tab.label.clone()
+        label.push_str(" Z");
     }
+    if agents_hidden {
+        if let Some(marker) = tab_attention_marker(tab.agent_status) {
+            return format!("{marker} {label}");
+        }
+    }
+    label
 }
 
 #[cfg(test)]

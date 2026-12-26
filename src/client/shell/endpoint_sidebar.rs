@@ -113,7 +113,7 @@ fn render_core_machine(
     let label = if compact {
         format!("{marker}{}", machine.name)
     } else {
-        format!(" {marker} Core · {}", machine.name)
+        format!(" {marker} {}", machine.name)
     };
     let badge = if compact || status.is_empty() || rect.width < 21 {
         glyph.to_owned()
@@ -594,8 +594,10 @@ pub(super) fn render_expanded(
                 super::sidebar::render_workspace_rows(
                     buffer,
                     nested,
+                    snapshot,
+                    workspace,
+                    config,
                     status,
-                    config.status_indicators,
                     entry,
                     tokens,
                     endpoint_active && workspace.focused,

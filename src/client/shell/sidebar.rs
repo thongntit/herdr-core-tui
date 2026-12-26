@@ -356,8 +356,10 @@ pub(crate) fn render_sidebar(
         render_workspace_rows(
             buffer,
             rect,
+            snapshot,
+            workspace,
+            config,
             status,
-            config.status_indicators,
             entry,
             rows,
             workspace.focused,
@@ -724,8 +726,10 @@ pub(in crate::client::shell) fn workspace_rows(
 pub(in crate::client::shell) fn render_workspace_rows(
     buffer: &mut Buffer,
     area: Rect,
+    snapshot: &ClientShellSnapshot,
+    workspace: &ClientShellWorkspace,
+    config: &ClientShellConfig,
     status: crate::api::schema::AgentStatus,
-    indicators: crate::config::StatusIndicatorStyle,
     entry: &WorkspaceEntry,
     rows: Vec<Vec<crate::ui::ResolvedToken>>,
     focused: bool,
@@ -734,6 +738,41 @@ pub(in crate::client::shell) fn render_workspace_rows(
     dragged: bool,
     palette: &Palette,
 ) {
+    let mut label_right = area.right().saturating_sub(2);
+    if config.preferences.sidebar_agents_hidden && area.width >= 16 {
+        let tabs = snapshot
+            .tabs
+            .iter()
+            .filter(|tab| tab.workspace_id == workspace.workspace_id);
+        if tabs.clone().nth(1).is_some() {
+            // Use the visible tab position, which can differ from its stable ID after a move.
+            let mut markers = tabs
+                .enumerate()
+                .filter_map(|(index, tab)| {
+                    let marker = tab_attention_marker(tab.agent_status)?;
+                    Some((tab.agent_status, format!("{marker}{}", index + 1)))
+                })
+                .collect::<Vec<_>>();
+            markers.sort_by_key(|(status, _)| std::cmp::Reverse(status_priority(*status)));
+            let min_right = area.x + area.width / 2;
+            for (status, marker) in markers {
+                let width = display_width(&marker);
+                if label_right.saturating_sub(width + 1) < min_right {
+                    break;
+                }
+                label_right -= width;
+                put_text(
+                    buffer,
+                    label_right,
+                    area.y,
+                    width,
+                    &marker,
+                    Style::default().fg(status_color(status, palette)),
+                );
+                label_right -= 1;
+            }
+        }
+    }
     for (row_index, row) in rows.iter().enumerate() {
         let y = area.y + row_index as u16;
         if y >= area.bottom() {
@@ -785,7 +824,7 @@ pub(in crate::client::shell) fn render_workspace_rows(
         let spans = crate::ui::resolved_token_spans(
             row,
             (
-                status_icon(status, indicators),
+                status_icon(status, config.status_indicators),
                 Style::default().fg(status_color(status, palette)),
             ),
             Style::default().fg(status_color(status, palette)),
@@ -793,12 +832,10 @@ pub(in crate::client::shell) fn render_workspace_rows(
             secondary_style,
             Style::default().fg(palette.overlay1),
             palette,
-            area.right().saturating_sub(2).saturating_sub(x) as usize,
+            label_right.saturating_sub(x) as usize,
         );
-        Paragraph::new(Line::from(spans)).render(
-            Rect::new(x, y, area.right().saturating_sub(2).saturating_sub(x), 1),
-            buffer,
-        );
+        Paragraph::new(Line::from(spans))
+            .render(Rect::new(x, y, label_right.saturating_sub(x), 1), buffer);
     }
 
     let background = if selected {
