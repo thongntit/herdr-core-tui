@@ -397,10 +397,9 @@ impl App {
                 if let Some((root, pane)) =
                     self.take_core_pane(&core.reference.address, &mut pending)
                 {
-                    let label = Some(fallback_label(core));
                     let (pane_id, pane_state) = pane;
                     let tab = self.core_tab(None, root, vec![(pane_id, pane_state)]);
-                    let ws = Workspace::from_tab(label, core.current_cwd().to_owned(), tab);
+                    let ws = fallback_workspace(core, tab);
                     self.state.workspaces.push(ws);
                     self.emit_workspace_open_events(self.state.workspaces.len() - 1);
                 }
@@ -558,6 +557,25 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn unnamed_remote_terminal_uses_folder_without_publishing_its_address() {
+        let mut terminal: CoreTerminal = serde_json::from_value(json!({
+            "address": "macbook-chotot/t36", "created_ms": 1,
+            "cwd": "/remote/chotot-knowledge", "rows": 24, "cols": 80,
+            "labels": {"herdr-core-tui": "1"}
+        }))
+        .unwrap();
+        let tab = || Workspace::test_new("fixture").tabs.remove(0);
+        let workspace = fallback_workspace(&terminal, tab());
+        assert_eq!(workspace.display_name(), "chotot-knowledge");
+        assert_eq!(workspace.custom_name, None);
+        terminal.name = Some("Review".into());
+        assert_eq!(
+            fallback_workspace(&terminal, tab()).display_name(),
+            "Review"
+        );
+    }
+
+    #[test]
     fn restored_remote_spaces_and_tabs_follow_desktop_order_and_keep_focus() {
         let mut state = super::super::state::AppState::test_new();
         let mut names = DesktopWorkspaceNames::default();
@@ -666,7 +684,8 @@ impl App {
                 let core = live.get(reference)?;
                 let location = self.core_desktop_names.locations.get(&reference.address)?;
                 if location.space.machine.as_deref() != Some(machine)
-                    || workspace.custom_name.as_deref() != Some(fallback_label(core).as_str())
+                    || (workspace.custom_name != core.name.as_deref().and_then(label)
+                        && workspace.custom_name.as_deref() != Some(reference.address.as_str()))
                 {
                     return None;
                 }
@@ -1113,11 +1132,11 @@ fn split(direction: Direction, ratio: f32, first: Node, second: Node) -> Node {
     }
 }
 
-fn fallback_label(core: &CoreTerminal) -> String {
-    core.name
-        .as_deref()
-        .and_then(label)
-        .unwrap_or_else(|| core.reference.address.clone())
+fn fallback_workspace(core: &CoreTerminal, tab: Tab) -> Workspace {
+    // Leave unnamed spaces automatic so a temporary address never becomes
+    // a custom name in the shared Desktop document.
+    let name = core.name.as_deref().and_then(label);
+    Workspace::from_tab(name, core.current_cwd().to_owned(), tab)
 }
 
 fn desktop_id(prefix: &str, core: &CoreTerminal) -> String {

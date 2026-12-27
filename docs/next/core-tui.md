@@ -59,7 +59,7 @@ and `HC_SOCKET`.
 
 - **Local** shows the local Core spaces shared with Herdr Desktop.
 - Run `hc machine add workbox` to add a remote running `hc`. It appears as
-  **Core · workbox** even when offline or empty. Click its name to focus its
+  **workbox** even when offline or empty. Click its name to focus its
   first workspace, or use the arrow to collapse the group. To start a shell
   on an empty machine, run `hc run --on workbox --bg`.
 - `hc-tui machine list` and `hc-tui machine status` show Core machines. Manage
