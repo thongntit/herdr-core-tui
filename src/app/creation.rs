@@ -138,13 +138,15 @@ impl App {
         initial_cwd: PathBuf,
         focus: bool,
         extra_env: Vec<(String, String)>,
-        _core_machine: Option<&str>,
+        core_machine: Option<&str>,
     ) -> std::io::Result<usize> {
         let (rows, cols) = self.state.new_pane_size(crate::ui::NewPanePlacement::Alone);
         let shell_config =
             crate::pane::PaneShellConfig::new(&self.state.default_shell, self.state.shell_mode);
         #[cfg(unix)]
-        let shell_config = shell_config.on_core_machine(_core_machine);
+        let shell_config = shell_config.on_core_machine(core_machine);
+        #[cfg(not(unix))]
+        let _ = core_machine;
         let (ws, terminal, runtime) = Workspace::new_with_extra_env(
             initial_cwd,
             rows,
@@ -160,6 +162,15 @@ impl App {
         )?;
         self.terminal_runtimes.insert(terminal.id.clone(), runtime);
         self.state.terminals.insert(terminal.id.clone(), terminal);
+        // Publish ownership with the first workspace snapshot, before the
+        // next Core catalog refresh rebuilds the machine groups.
+        if let Some(machine) = core_machine.and_then(|name| {
+            self.core_machines
+                .iter_mut()
+                .find(|machine| machine.name == name)
+        }) {
+            machine.workspace_ids.push(ws.id.clone());
+        }
         self.state.workspaces.push(ws);
         let idx = self.state.workspaces.len() - 1;
         self.state
