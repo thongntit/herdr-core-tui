@@ -92,11 +92,21 @@ impl App {
         ws_idx: usize,
         tab_idx: Option<usize>,
     ) -> PathBuf {
-        let follow_cwd = tab_idx
+        let pane = tab_idx
             .and_then(|tab_idx| self.state.workspaces.get(ws_idx)?.tabs.get(tab_idx))
-            .map(|tab| tab.layout.focused())
+            .map(|tab| tab.layout.focused());
+        let follow_cwd = pane
             .and_then(|pane_id| self.launch_cwd_for_pane_in_workspace(ws_idx, pane_id))
             .or_else(|| self.seed_cwd_from_workspace(ws_idx));
+        #[cfg(unix)]
+        if pane
+            .and_then(|id| self.core_machine_for_pane(ws_idx, id))
+            .is_some()
+        {
+            if let Some(cwd) = follow_cwd {
+                return cwd;
+            }
+        }
         self.resolve_new_terminal_cwd(follow_cwd)
     }
 
@@ -120,7 +130,7 @@ impl App {
         initial_cwd: PathBuf,
         focus: bool,
     ) -> std::io::Result<usize> {
-        self.create_workspace_with_launch_env(initial_cwd, focus, Vec::new())
+        self.create_workspace_with_launch_env(initial_cwd, focus, Vec::new(), None)
     }
 
     pub(crate) fn create_workspace_with_launch_env(
@@ -128,8 +138,13 @@ impl App {
         initial_cwd: PathBuf,
         focus: bool,
         extra_env: Vec<(String, String)>,
+        _core_machine: Option<&str>,
     ) -> std::io::Result<usize> {
         let (rows, cols) = self.state.new_pane_size(crate::ui::NewPanePlacement::Alone);
+        let shell_config =
+            crate::pane::PaneShellConfig::new(&self.state.default_shell, self.state.shell_mode);
+        #[cfg(unix)]
+        let shell_config = shell_config.on_core_machine(_core_machine);
         let (ws, terminal, runtime) = Workspace::new_with_extra_env(
             initial_cwd,
             rows,
@@ -137,7 +152,7 @@ impl App {
             self.state.pane_scrollback_limit_bytes,
             self.state.host_terminal_theme,
             self.state.host_terminal_appearance,
-            crate::pane::PaneShellConfig::new(&self.state.default_shell, self.state.shell_mode),
+            shell_config,
             self.event_tx.clone(),
             self.render_notify.clone(),
             self.render_dirty.clone(),

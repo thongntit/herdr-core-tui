@@ -41,20 +41,27 @@ impl App {
         id: String,
         params: WorkspaceCreateParams,
     ) -> String {
-        let source_workspace_index = if params.cwd.is_some() {
-            None
-        } else {
-            match params.source_workspace_id.as_deref() {
-                Some(workspace_id) => match self
-                    .parse_workspace_id(workspace_id)
-                    .filter(|index| self.state.workspaces.get(*index).is_some())
-                {
-                    Some(index) => Some(index),
-                    None => return workspace_not_found(id, workspace_id),
-                },
-                None => self.workspace_creation_source(),
-            }
+        // The name prompt sends both the source workspace and its resolved cwd.
+        // The source still determines which Core should launch the shell.
+        let source_workspace_index = match params.source_workspace_id.as_deref() {
+            Some(workspace_id) => match self
+                .parse_workspace_id(workspace_id)
+                .filter(|index| self.state.workspaces.get(*index).is_some())
+            {
+                Some(index) => Some(index),
+                // A captured local directory remains usable after its source closes.
+                None if params.cwd.is_some() && !crate::core::enabled() => None,
+                None => return workspace_not_found(id, workspace_id),
+            },
+            None if params.cwd.is_some() => None,
+            None => self.workspace_creation_source(),
         };
+        #[cfg(unix)]
+        let core_machine = source_workspace_index
+            .and_then(|index| self.core_machine_for_workspace(index))
+            .map(str::to_owned);
+        #[cfg(not(unix))]
+        let core_machine: Option<String> = None;
         let cwd = params.cwd.map(PathBuf::from).unwrap_or_else(|| {
             source_workspace_index.map_or_else(
                 || self.resolve_new_terminal_cwd(None),
@@ -65,7 +72,12 @@ impl App {
             Ok(env) => env,
             Err((code, message)) => return encode_error(id, &code, message),
         };
-        match self.create_workspace_with_launch_env(cwd, params.focus, extra_env) {
+        match self.create_workspace_with_launch_env(
+            cwd,
+            params.focus,
+            extra_env,
+            core_machine.as_deref(),
+        ) {
             Ok(index) => {
                 if let Some(label) = params.label {
                     if let Some(workspace) = self.state.workspaces.get_mut(index) {

@@ -736,6 +736,11 @@ impl App {
         (adopted, active_adopted)
     }
 
+    pub(super) fn core_machine_for_workspace(&self, ws_idx: usize) -> Option<&str> {
+        let pane = self.state.workspaces.get(ws_idx)?.focused_pane_id()?;
+        self.core_machine_for_pane(ws_idx, pane)
+    }
+
     pub(super) fn core_machine_for_pane(&self, ws_idx: usize, pane: PaneId) -> Option<&str> {
         let workspace = self.state.workspaces.get(ws_idx)?;
         let tab = workspace

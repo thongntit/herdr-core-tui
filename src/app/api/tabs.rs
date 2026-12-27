@@ -63,13 +63,7 @@ impl App {
             return encode_error(id, "workspace_not_found", "no active workspace");
         };
         #[cfg(unix)]
-        let core_machine = self
-            .state
-            .workspaces
-            .get(ws_idx)
-            .and_then(|workspace| workspace.focused_pane_id())
-            .and_then(|pane| self.core_machine_for_pane(ws_idx, pane))
-            .map(str::to_owned);
+        let core_machine = self.core_machine_for_workspace(ws_idx).map(str::to_owned);
         let cwd = cwd.map(PathBuf::from).unwrap_or_else(|| {
             let follow_cwd = self.focused_pane_cwd_in_workspace(ws_idx);
             #[cfg(unix)]

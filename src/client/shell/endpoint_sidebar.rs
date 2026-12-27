@@ -709,7 +709,26 @@ fn active_endpoint_label<'a>(state: &'a ShellRenderState<'_>) -> &'a str {
         .endpoints
         .iter()
         .find(|endpoint| &endpoint.endpoint_id == state.active_endpoint_id)
-        .map_or("Local", |endpoint| endpoint.label.as_str())
+        .map_or("Local", |endpoint| {
+            let Some(snapshot) = endpoint.snapshot.as_deref() else {
+                return &endpoint.label;
+            };
+            let workspace_id = state
+                .selected_workspace_id
+                .filter(|target| &target.endpoint_id == state.active_endpoint_id)
+                .map(|target| target.workspace_id.as_str())
+                .or(snapshot.focused_workspace_id.as_deref());
+            snapshot
+                .core_machines
+                .iter()
+                .find(|machine| {
+                    machine
+                        .workspace_ids
+                        .iter()
+                        .any(|id| Some(id.as_str()) == workspace_id)
+                })
+                .map_or(endpoint.label.as_str(), |machine| machine.name.as_str())
+        })
 }
 
 fn render_endpoint_row(
