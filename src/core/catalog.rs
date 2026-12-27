@@ -1,7 +1,7 @@
 //! Core owns the processes and their status. The TUI maintains a projection for
 //! its workspace, tab and pane controls.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -199,6 +199,13 @@ pub(crate) fn startup_terminal(reference: &CoreTerminalRef) -> Option<&'static C
 pub(crate) fn watch(events: tokio::sync::mpsc::Sender<AppEvent>) {
     tokio::spawn(async move {
         let mut reachable = true;
+        let mut previous: HashSet<_> = STARTUP
+            .get()
+            .into_iter()
+            .flat_map(|catalog| &catalog.terminals)
+            .map(|terminal| terminal.reference.clone())
+            .collect();
+        let mut pending = HashSet::new();
         let mut interval = tokio::time::interval(Duration::from_millis(750));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -209,6 +216,14 @@ pub(crate) fn watch(events: tokio::sync::mpsc::Sender<AppEvent>) {
             let update = match Catalog::fetch(false).await {
                 Ok(catalog) => {
                     reachable = true;
+                    let current: HashSet<_> = catalog
+                        .terminals
+                        .iter()
+                        .map(|terminal| terminal.reference.clone())
+                        .collect();
+                    pending.extend(previous.difference(&current).cloned());
+                    pending.retain(|reference| !current.contains(reference));
+                    previous = current;
                     Ok(catalog)
                 }
                 Err(err) if reachable => {
@@ -223,6 +238,17 @@ pub(crate) fn watch(events: tokio::sync::mpsc::Sender<AppEvent>) {
                 .is_err()
             {
                 break;
+            }
+            if !pending.is_empty() {
+                let candidates = pending.clone();
+                match tokio::task::spawn_blocking(move || {
+                    super::desktop_sync::remove_finished(&candidates)
+                })
+                .await
+                {
+                    Ok(retry) => pending = retry,
+                    Err(err) => tracing::warn!(%err, "could not check finished Core terminals"),
+                }
             }
         }
     });

@@ -142,9 +142,140 @@ fn publish_for_machine(machine: Option<&str>, placements: &[&Placement]) -> io::
     ))
 }
 
+/// A missing terminal can be a disconnected machine. Only a positive
+/// finished record for the same terminal incarnation permits a layout edit.
+pub(crate) fn remove_finished(candidates: &HashSet<CoreTerminalRef>) -> HashSet<CoreTerminalRef> {
+    let mut retry = HashSet::new();
+    let mut by_machine = BTreeMap::<_, Vec<_>>::new();
+    for reference in candidates {
+        let (machine, id) = reference.machine_and_id();
+        let result = connection::call_with_timeout(
+            "terminal.get",
+            json!({"terminal":reference.address}),
+            std::time::Duration::from_secs(2),
+        );
+        match result {
+            Ok(record)
+                if record["state"] == "finished"
+                    && record["created_ms"].as_u64() == Some(reference.created_ms)
+                    && record["address"] == reference.address =>
+            {
+                by_machine.entry(machine).or_default().push((id, reference));
+            }
+            Ok(_) => {}
+            Err(err) if err.to_string().contains("not_found") => {}
+            Err(err) => {
+                tracing::debug!(%err, "could not confirm Core terminal exit");
+                retry.insert(reference.clone());
+            }
+        }
+    }
+    for (machine, terminals) in by_machine {
+        let ids = terminals.iter().map(|(id, _)| *id).collect();
+        if let Err(err) = prune_document(machine, &ids) {
+            tracing::warn!(%err, ?machine, "could not remove finished panes from Desktop");
+            retry.extend(
+                terminals
+                    .into_iter()
+                    .map(|(_, reference)| reference.clone()),
+            );
+        }
+    }
+    retry
+}
+
+fn prune_document(machine: Option<&str>, ids: &HashSet<&str>) -> io::Result<()> {
+    edit_document(machine, |doc| Ok(prune_finished(doc, ids)))
+}
+
+fn prune_finished(doc: &mut Value, ids: &HashSet<&str>) -> bool {
+    let Some(spaces) = doc["spaces"].as_array_mut() else {
+        return false;
+    };
+    let mut changed = false;
+    spaces.retain_mut(|space| {
+        let Some(tabs) = space["tabs"].as_array_mut() else {
+            return true;
+        };
+        let count = tabs.len();
+        tabs.retain_mut(|tab| {
+            let mut removed = tab
+                .get_mut("root")
+                .is_some_and(|root| prune_node(root, ids));
+            if let Some(floating) = tab.get_mut("floating").and_then(Value::as_array_mut) {
+                floating.retain_mut(|item| {
+                    let pane = if item.get("pane").is_some() {
+                        &mut item["pane"]
+                    } else {
+                        item
+                    };
+                    if prune_node(pane, ids) {
+                        removed = true;
+                        return !pane.is_null();
+                    }
+                    true
+                });
+            }
+            changed |= removed;
+            !removed
+                || !tab["root"].is_null()
+                || tab
+                    .get("floating")
+                    .is_some_and(|v| !v.is_null() && v.as_array().is_none_or(|a| !a.is_empty()))
+        });
+        !tabs.is_empty() || count == 0
+    });
+    changed
+}
+
+fn prune_node(node: &mut Value, ids: &HashSet<&str>) -> bool {
+    match node.get("type").and_then(Value::as_str) {
+        Some("block")
+            if node
+                .pointer("/content/terminal")
+                .and_then(Value::as_str)
+                .is_some_and(|id| ids.contains(id)) =>
+        {
+            *node = Value::Null;
+            true
+        }
+        Some("row" | "column") => {
+            let Some(children) = node.get_mut("children").and_then(Value::as_array_mut) else {
+                return false;
+            };
+            let mut changed = false;
+            children.retain_mut(|child| {
+                let removed = prune_node(child, ids);
+                changed |= removed;
+                !removed || !child.is_null()
+            });
+            if changed && children.is_empty() {
+                *node = Value::Null;
+            } else if changed && children.len() == 1 {
+                let mut child = children.remove(0);
+                if let Some(size) = node.get("size") {
+                    child = with_size(child, size.clone());
+                } else if let Some(object) = child.as_object_mut() {
+                    object.remove("size");
+                }
+                *node = child;
+            }
+            changed
+        }
+        _ => false,
+    }
+}
+
 /// Rename an existing Desktop space without replacing any of its other fields.
 /// A space removed before the current document read is a safe no-op.
 pub(crate) fn rename_space(machine: Option<&str>, space_id: &str, name: &str) -> io::Result<()> {
+    edit_document(machine, |doc| patch_space_name(doc, space_id, name))
+}
+
+fn edit_document(
+    machine: Option<&str>,
+    edit: impl Fn(&mut Value) -> io::Result<bool>,
+) -> io::Result<()> {
     let params = document_params(machine);
     for attempt in 0..MAX_ATTEMPTS {
         let doc = connection::call("doc.get", params.clone())?;
@@ -157,7 +288,7 @@ pub(crate) fn rename_space(machine: Option<&str>, space_id: &str, name: &str) ->
         let mut next = value.clone();
         desktop::parse_document(next.clone())
             .map_err(|e| invalid(format!("invalid Desktop document: {e}")))?;
-        if !patch_space_name(&mut next, space_id, name)? {
+        if !edit(&mut next)? {
             return Ok(());
         }
         let mut update = params.clone();
@@ -171,7 +302,7 @@ pub(crate) fn rename_space(machine: Option<&str>, space_id: &str, name: &str) ->
     }
     Err(io::Error::new(
         io::ErrorKind::WouldBlock,
-        "Desktop document kept changing during rename",
+        "Desktop document kept changing during edit",
     ))
 }
 
@@ -585,6 +716,37 @@ mod tests {
 
     fn apply(doc: &mut Value, placement: &Placement) -> io::Result<bool> {
         patch_placement(doc, placement, &placement.space_id, &placement.tab_id)
+    }
+
+    #[test]
+    fn exit_removes_only_the_finished_pane_and_its_empty_ancestors() {
+        let mut doc = json!({"spaces":[
+            {"id":"gone","tabs":[{"root":{"type":"block","content":{"terminal":"t1"}}}]},
+            {"id":"kept","tabs":[
+                {"id":"empty","root":{"type":"block","content":{"terminal":"t2"}}},
+                {"id":"split","root":{"type":"row","children":[
+                    {"type":"block","content":{"terminal":"t1"}},
+                    {"type":"block","content":{"terminal":"t3"},"size":{"weight":0.5}}
+                ]}},
+                {"id":"floating","root":{"type":"block","content":{"terminal":"t1"}},
+                 "floating":[{"pane":{"type":"block","content":{"terminal":"t2"}}},
+                             {"pane":{"type":"block","content":{"mod":"notes"}}}]},
+                {"id":"opaque","root":{"type":"mod","content":{"terminal":"t1"}}}
+            ]}
+        ]});
+        let ids = HashSet::from(["t1", "t2"]);
+        assert!(prune_finished(&mut doc, &ids));
+        assert_eq!(doc["spaces"].as_array().unwrap().len(), 1);
+        let tabs = doc["spaces"][0]["tabs"].as_array().unwrap();
+        assert_eq!(tabs.len(), 3);
+        assert_eq!(
+            tabs[0]["root"],
+            json!({"type":"block","content":{"terminal":"t3"}})
+        );
+        assert_eq!(tabs[1]["floating"].as_array().unwrap().len(), 1);
+        assert_eq!(tabs[1]["floating"][0]["pane"]["content"]["mod"], "notes");
+        assert_eq!(tabs[2]["root"]["type"], "mod");
+        assert!(!prune_finished(&mut doc, &ids));
     }
 
     #[test]
