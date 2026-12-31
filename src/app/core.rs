@@ -33,7 +33,8 @@ pub(super) struct DesktopWorkspaceNames {
     locations: HashMap<String, DesktopLocation>,
     workspaces: HashMap<String, SharedWorkspaceName>,
     rename_sequence: u64,
-    rename_in_flight: Option<(String, u64)>,
+    tab_renames: HashMap<TerminalId, (u64, String)>,
+    rename_in_flight: Option<u64>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -46,6 +47,7 @@ struct DesktopSpaceTarget {
 struct DesktopLocation {
     space: DesktopSpaceTarget,
     tab_id: String,
+    tab_name: Option<String>,
 }
 
 #[derive(Default)]
@@ -133,6 +135,7 @@ impl DesktopWorkspaceNames {
                                     space_id: space.id.clone(),
                                 },
                                 tab_id: tab.id.clone(),
+                                tab_name: label(&tab.name),
                             }
                         });
                     }
@@ -147,6 +150,7 @@ impl DesktopWorkspaceNames {
         workspaces: &mut [Workspace],
         runtimes: &crate::terminal::TerminalRuntimeRegistry,
         live: &HashMap<&crate::core::CoreTerminalRef, &CoreTerminal>,
+        sync_tabs: bool,
     ) -> bool {
         if self.workspaces.len() > workspaces.len() {
             let active_ids: HashSet<_> = workspaces.iter().map(|ws| ws.id.as_str()).collect();
@@ -155,6 +159,31 @@ impl DesktopWorkspaceNames {
         }
         let mut changed = false;
         for workspace in workspaces {
+            for tab in workspace.tabs.iter_mut().filter(|_| sync_tabs) {
+                if tab
+                    .panes
+                    .values()
+                    .any(|pane| self.tab_renames.contains_key(&pane.attached_terminal_id))
+                {
+                    continue;
+                }
+                let location = tab
+                    .panes
+                    .get(&tab.root_pane)
+                    .into_iter()
+                    .chain(tab.panes.values())
+                    .find_map(|pane| {
+                        let reference =
+                            runtimes.get(&pane.attached_terminal_id)?.core_reference()?;
+                        self.locations.get(&reference.address)
+                    });
+                if let Some(location) = location {
+                    if tab.custom_name != location.tab_name {
+                        tab.custom_name.clone_from(&location.tab_name);
+                        changed = true;
+                    }
+                }
+            }
             let space = workspace.tabs.iter().find_map(|tab| {
                 tab.panes
                     .get(&tab.root_pane)
@@ -232,37 +261,76 @@ impl App {
             .pending_rename = Some((names.rename_sequence, name.to_owned()));
     }
 
-    fn start_core_space_rename(&mut self) {
+    pub(super) fn queue_core_tab_rename(&mut self, ws_idx: usize, tab_idx: usize, name: &str) {
+        if !crate::core::enabled() {
+            return;
+        }
+        let tab = &self.state.workspaces[ws_idx].tabs[tab_idx];
+        let Some(id) = tab.terminal_id(tab.root_pane) else {
+            return;
+        };
+        let names = &mut self.core_desktop_names;
+        names.rename_sequence += 1;
+        names
+            .tab_renames
+            .insert(id.clone(), (names.rename_sequence, name.to_owned()));
+    }
+
+    fn start_core_rename(&mut self) {
         let names = &mut self.core_desktop_names;
         if names.rename_in_flight.is_some() {
             return;
         }
-        let next = self.state.workspaces.iter().filter_map(|workspace| {
+        names
+            .tab_renames
+            .retain(|id, _| self.terminal_runtimes.get(id).is_some());
+        let tabs = names
+            .tab_renames
+            .iter()
+            .filter_map(|(id, (sequence, name))| {
+                let reference = self.terminal_runtimes.get(id)?.core_reference()?;
+                let location = names.locations.get(&reference.address)?;
+                Some((
+                    &location.space,
+                    Some(location.tab_id.as_str()),
+                    *sequence,
+                    name,
+                ))
+            });
+        let spaces = self.state.workspaces.iter().filter_map(|workspace| {
             let state = names.workspaces.get(&workspace.id)?;
             let (sequence, name) = state.pending_rename.as_ref()?;
-            Some((&workspace.id, state.target.as_ref()?, *sequence, name))
+            Some((state.target.as_ref()?, None, *sequence, name))
         });
-        let Some((workspace_id, target, sequence, name)) =
-            next.min_by_key(|(_, _, sequence, _)| *sequence)
+        let Some((target, tab_id, sequence, name)) = spaces
+            .chain(tabs)
+            .min_by_key(|(_, _, sequence, _)| *sequence)
         else {
             return;
         };
-        names.rename_in_flight = Some((workspace_id.clone(), sequence));
+        names.rename_in_flight = Some(sequence);
+        let tab_id = tab_id.map(str::to_owned);
         let (target, name) = (target.clone(), name.clone());
         let events = self.event_tx.clone();
         tokio::task::spawn_blocking(move || {
-            let result =
-                desktop_sync::rename_space(target.machine.as_deref(), &target.space_id, &name)
-                    .map_err(|err| err.to_string());
-            let _ = events.blocking_send(AppEvent::CoreSpaceRenameFinished(result));
+            let machine = target.machine.as_deref();
+            let result = match tab_id {
+                Some(id) => desktop_sync::rename_tab(machine, &target.space_id, &id, &name),
+                None => desktop_sync::rename_space(machine, &target.space_id, &name),
+            }
+            .map_err(|err| err.to_string());
+            let _ = events.blocking_send(AppEvent::CoreRenameFinished(result));
         });
     }
 
-    pub(super) fn finish_core_space_rename(&mut self, result: Result<(), String>) -> bool {
-        let Some((workspace_id, sequence)) = self.core_desktop_names.rename_in_flight.take() else {
+    pub(super) fn finish_core_rename(&mut self, result: Result<(), String>) -> bool {
+        let Some(sequence) = self.core_desktop_names.rename_in_flight.take() else {
             return false;
         };
-        if let Some(state) = self.core_desktop_names.workspaces.get_mut(&workspace_id) {
+        self.core_desktop_names
+            .tab_renames
+            .retain(|_, (id, _)| *id != sequence);
+        for state in self.core_desktop_names.workspaces.values_mut() {
             if state
                 .pending_rename
                 .as_ref()
@@ -274,11 +342,11 @@ impl App {
         let Err(context) = result else {
             return false;
         };
-        tracing::warn!(%context, "could not rename shared Desktop space");
+        tracing::warn!(%context, "could not rename shared Desktop item");
         let previous = self.state.toast.take();
         self.state.toast = Some(super::state::ToastNotification {
             kind: ToastKind::NeedsAttention,
-            title: "Could not rename Desktop space".into(),
+            title: "Could not sync Desktop name".into(),
             context,
             position: None,
             target: None,
@@ -435,6 +503,7 @@ impl App {
             &mut self.state.workspaces,
             &self.terminal_runtimes,
             &live,
+            layout_changed || attached_new_terminals,
         );
         let order_changed =
             (layout_changed || attached_new_terminals) && self.restore_remote_desktop_order();
@@ -445,7 +514,7 @@ impl App {
         if needs_placement && !self.core_placement_in_flight {
             self.start_core_placement(&live);
         }
-        self.start_core_space_rename();
+        self.start_core_rename();
         // Keep machine membership out of the render loop. A state-only change
         // (e.g. an empty machine reconnecting) also needs a new snapshot.
         let mut machines = catalog.machines;
@@ -613,6 +682,7 @@ mod tests {
                             DesktopLocation {
                                 space: space.clone(),
                                 tab_id: tab_id.into(),
+                                tab_name: None,
                             },
                         );
                     }

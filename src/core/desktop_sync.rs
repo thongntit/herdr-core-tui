@@ -272,6 +272,38 @@ pub(crate) fn rename_space(machine: Option<&str>, space_id: &str, name: &str) ->
     edit_document(machine, |doc| patch_space_name(doc, space_id, name))
 }
 
+pub(crate) fn rename_tab(
+    machine: Option<&str>,
+    space_id: &str,
+    tab_id: &str,
+    name: &str,
+) -> io::Result<()> {
+    edit_document(machine, |doc| patch_tab_name(doc, space_id, tab_id, name))
+}
+
+fn patch_tab_name(doc: &mut Value, space_id: &str, tab_id: &str, name: &str) -> io::Result<bool> {
+    let Some(spaces) = doc.get_mut("spaces").and_then(Value::as_array_mut) else {
+        return Ok(false);
+    };
+    let mut matches = spaces
+        .iter_mut()
+        .filter(|space| space["id"] == space_id)
+        .filter_map(|space| space.get_mut("tabs").and_then(Value::as_array_mut))
+        .flatten()
+        .filter(|tab| tab["id"] == tab_id);
+    let Some(tab) = matches.next() else {
+        return Ok(false);
+    };
+    if matches.next().is_some() {
+        return Err(invalid("Desktop document has duplicate tab ids"));
+    }
+    if tab["name"] == name {
+        return Ok(false);
+    }
+    tab["name"] = json!(name);
+    Ok(true)
+}
+
 fn edit_document(
     machine: Option<&str>,
     edit: impl Fn(&mut Value) -> io::Result<bool>,

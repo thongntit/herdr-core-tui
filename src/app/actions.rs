@@ -1394,7 +1394,7 @@ impl AppState {
             #[cfg(unix)]
             AppEvent::CoreCatalogUpdated(_)
             | AppEvent::CorePlacementFinished(_)
-            | AppEvent::CoreSpaceRenameFinished(_) => Vec::new(),
+            | AppEvent::CoreRenameFinished(_) => Vec::new(),
             AppEvent::PaneDied { pane_id, .. } => {
                 self.handle_pane_died(pane_id);
                 Vec::new()

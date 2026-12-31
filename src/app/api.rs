@@ -40,7 +40,7 @@ impl App {
                 false
             }
             #[cfg(unix)]
-            AppEvent::CoreSpaceRenameFinished(result) => self.finish_core_space_rename(result),
+            AppEvent::CoreRenameFinished(result) => self.finish_core_rename(result),
             AppEvent::GitStatusRefreshed {
                 results,
                 cache_updates,

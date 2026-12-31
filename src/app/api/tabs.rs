@@ -166,6 +166,8 @@ impl App {
             return tab_not_found(id, &params.tab_id);
         };
         tab.set_custom_name(params.label.clone());
+        #[cfg(unix)]
+        self.queue_core_tab_rename(ws_idx, tab_idx, &params.label);
         crate::logging::tab_renamed(&workspace_id, &tab_id);
         self.schedule_session_save();
         self.emit_event(EventEnvelope {

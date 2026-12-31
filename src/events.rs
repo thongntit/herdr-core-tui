@@ -81,7 +81,7 @@ pub enum AppEvent {
     #[cfg(unix)]
     CorePlacementFinished(Result<(), String>),
     #[cfg(unix)]
-    CoreSpaceRenameFinished(Result<(), String>),
+    CoreRenameFinished(Result<(), String>),
     /// A pane's child process exited.
     PaneDied {
         pane_id: PaneId,
